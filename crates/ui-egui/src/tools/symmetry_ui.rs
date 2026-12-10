@@ -13,6 +13,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamK
 use craft::ui::runtime::env::Env;
 use craft::ui::value_drag::SliderScale;
 use photocraft_doc::Document;
+use photocraft_engine::symmetry_cmds::PaintingSymmetry;
 use photocraft_paint::symmetry::{PresetSymmetry, SymmetryMode};
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 use serde_json::json;
@@ -89,12 +90,35 @@ fn params(p: PresetSymmetry) -> serde_json::Value {
 }
 
 fn preset(app: &PhotocraftApp) -> Option<PresetSymmetry> {
-    app.session.active()?.symmetry.as_ref()?.preset()
+    // The centre/rotation handles write a single preset. Groups use the named transform box.
+    match app.session.active()?.symmetry.as_ref()? {
+        PaintingSymmetry::Preset(p, _) => Some(*p),
+        _ => None,
+    }
+}
+
+pub(crate) fn supports_symmetry(tool: Tool) -> bool {
+    matches!(tool, Tool::Brush | Tool::Pencil | Tool::Eraser)
+}
+
+/// Whether symmetry owns this path's visibility, including while its guides are hidden.
+pub(crate) fn has_ruler_guide(app: &PhotocraftApp, path: &photocraft_doc::NamedPath) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    supports_symmetry(app.ui.tool)
+        && st.symmetry.as_ref().is_some_and(|sym| sym.bound_path().is_some())
+        && photocraft_engine::symmetry_cmds::is_symmetry_of(st.symmetry.as_ref(), path)
+}
+
+/// A Paths panel selection chooses an individual ruler only when it belongs to the active group.
+pub(crate) fn selected_ruler(app: &PhotocraftApp) -> Option<&str> {
+    let selected = app.ui.selected_path.as_deref()?;
+    let PaintingSymmetry::Rulers(rulers) = app.session.active()?.symmetry.as_ref()? else { return None };
+    rulers.iter().any(|r| r.name == selected).then_some(selected)
 }
 
 /// Whether Transform Symmetry can open: a painting tool with a symmetry (straight or a path) and nothing else editing.
 pub fn can_transform(app: &PhotocraftApp) -> bool {
-    matches!(app.ui.tool, Tool::Brush | Tool::Pencil | Tool::Eraser)
+    supports_symmetry(app.ui.tool)
         && !crate::canvas::tools::in_gesture(app)
         && app.session.active().is_some_and(|st| st.symmetry.is_some())
         && app.ui.transform.is_none()
@@ -220,6 +244,8 @@ pub(crate) fn menu_input(app: &PhotocraftApp, ui: &egui::Ui) -> MenuInput {
     let words = Env::of(ui).words::<SymmetryWords>();
     let current = match app.session.active().and_then(|s| s.symmetry.as_ref()) {
         None => SymmetryChoice::Off,
+        // With selection marks off the framework uses this solely for the button description.
+        Some(PaintingSymmetry::Rulers(rulers)) => SymmetryChoice::Path(rulers.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")),
         Some(s) => match (s.preset(), s.path_source()) {
             (Some(p), _) => SymmetryChoice::Mode(mode_to_framework(p.mode)),
             (None, Some(key)) => SymmetryChoice::Path(key.to_owned()),
@@ -288,7 +314,14 @@ pub(crate) fn pick(app: &mut PhotocraftApp, ctx: &egui::Context, command: Symmet
         crate::transform_tool::cancel(app);
     }
     let result = match command {
-        SymmetryCommand::Off => app.run("paint.symmetryDisable", json!({})),
+        SymmetryCommand::Off => {
+            let selected = selected_ruler(app).is_some();
+            let result = app.run("paint.symmetryDisable", json!({}));
+            if selected && result.is_ok() {
+                app.ui.selected_path = None;
+            }
+            result
+        }
         // A chosen type is placed as a New Symmetry Path state and opens in the transform box at once; Enter and
         // Escape both leave it where it was placed (#17381).
         SymmetryCommand::Mode(m) => match mode_from_framework(m) {
@@ -395,19 +428,27 @@ pub fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rec
         } else if out.discard {
             cancel(app);
         }
-    } else if let Some(symmetry) = shown_guides(app) {
-        SymmetryOverlay::new(words.group.clone(), &symmetry, page).show_at(ui, at);
+    } else if let Some(guides) = shown_guides(app) {
+        for (name, symmetry) in guides {
+            let label = name.map_or_else(|| words.group.clone(), |name| format!("{} – {name}", words.group.as_str()).into());
+            SymmetryOverlay::new(label, &symmetry, page).show_at(ui, at);
+        }
     }
 }
 
-/// The symmetry whose guides the canvas shows outside a Transform Symmetry session: the active document's preset while
-/// a painting tool is picked and no Transform Symmetry box frames it, unless Hide Symmetry hid them (strokes still
-/// mirror).
-pub(crate) fn shown_guides(app: &PhotocraftApp) -> Option<Symmetry> {
-    if !matches!(app.ui.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) || in_box(app) || axis_hidden(app) {
+/// The box draws its own moving guide. Keep the other rulers visible unless Hide Symmetry is on.
+pub(crate) fn shown_guides(app: &PhotocraftApp) -> Option<impl Iterator<Item = (Option<&str>, Symmetry)>> {
+    if !supports_symmetry(app.ui.tool) || axis_hidden(app) {
         return None;
     }
-    preset(app).and_then(to_framework)
+    let (single, rulers) = match app.session.active()?.symmetry.as_ref()? {
+        PaintingSymmetry::Rulers(rulers) => (None, rulers.as_slice()),
+        PaintingSymmetry::Preset(p, _) if !in_box(app) => (Some((None, to_framework(*p)?)), &[][..]),
+        _ => return None,
+    };
+    let editing = app.ui.transform.as_ref().and_then(|t| t.path.as_ref()).and_then(|p| p.get("ruler")).and_then(serde_json::Value::as_str);
+    let others = rulers.iter().filter(move |r| Some(r.name.as_str()) != editing).filter_map(|r| to_framework(r.preset).map(|s| (Some(r.name.as_str()), s)));
+    Some(single.into_iter().chain(others))
 }
 
 /// The canvas tool over a session taken out of the app for the pass, while it belongs to the active document. The

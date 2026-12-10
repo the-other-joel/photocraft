@@ -184,7 +184,7 @@ pub struct PathSymmetry {
     /// mirrors across whole lines through the path's axes; `None` for a path Make Symmetry Path made the symmetry,
     /// which mirrors across the path itself.
     pub preset: Option<String>,
-    /// The path is the document's active painting symmetry. At most one path is.
+    /// This path contributes to painting symmetry. Several single-axis presets can be active together.
     pub active: bool,
 }
 

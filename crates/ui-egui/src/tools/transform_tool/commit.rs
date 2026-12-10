@@ -104,8 +104,9 @@ pub fn commit(app: &mut PhotocraftApp) {
     }
     if let Some(target) = &t.path {
         // Transform Symmetry's box moves the painting symmetry, not a path of the document's (#17381).
-        let symmetry = target.get("symmetry").is_some();
-        let mut p = if symmetry { json!({}) } else { target.clone() };
+        let mut p = target.clone();
+        // Only the box marker is local. A named ruler is part of the command target.
+        let symmetry = p.as_object_mut().and_then(|params| params.remove("symmetry")).is_some();
         match &warp {
             // The box's own frame, so a selection with no area (one anchor) still warps over the box.
             Some(w) => {

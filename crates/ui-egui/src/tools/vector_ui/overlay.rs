@@ -79,8 +79,12 @@ fn shown_paths(app: &PhotocraftApp, doc: &Document) -> Vec<(PathRef, EditPath)> 
         {
             add(PathRef::Work, moved(MovedPath::Work).unwrap_or(wp));
         }
-        // The saved path selected in the Paths panel is the target path (#6550).
-        if active && let Some((i, p)) = selected_saved_path_index(app) {
+        // While painting, a ruler already has a guide. Drawing its target path too would
+        // leave it on the canvas after Hide Symmetry, even after only one ruler remains.
+        if active
+            && let Some((i, p)) = selected_saved_path_index(app)
+            && !crate::symmetry_ui::has_ruler_guide(app, &doc.paths[i])
+        {
             add(PathRef::Saved(i), moved(MovedPath::Saved).unwrap_or(&p));
         }
         let st = app.session.documents().iter().find(|s| s.doc.id == doc.id);

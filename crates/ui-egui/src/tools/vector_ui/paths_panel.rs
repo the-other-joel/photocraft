@@ -3,6 +3,7 @@ use craft::behavior::kurbo;
 use craft::draw::ui::paths::{PathKind, PathRow as FwRow, PathsCommands, PathsEvent, PathsFooterButton, PathsPanel};
 use craft::ui::contract::Entry;
 use craft::ui::menu::MenuRow;
+use photocraft_engine::symmetry_cmds::{PaintingSymmetry, can_add_ruler, can_extend_rulers, is_symmetry_of};
 
 use super::shapes::hex;
 use super::{Document, LayerContent, Path, PhotocraftApp, Value, json};
@@ -137,6 +138,10 @@ fn key_of_name(doc: &Document, name: &str, active: Option<photocraft_doc::LayerI
 
 /// The engine command the row menu's Make Symmetry Path runs on its row's path (#17383).
 pub(crate) const MAKE_SYMMETRY_PATH: &str = "paint.symmetryFromPath";
+/// A second use of Make Symmetry Path, with `add` set.
+pub(crate) const ADD_SYMMETRY_PATH: &str = "add-symmetry-path";
+pub(crate) const NEW_RULER: &str = "paint.setSymmetry";
+pub(crate) const TRANSFORM_RULER: &str = "ui.symmetryTransform";
 /// The engine command the row menu's Disable Symmetry Path runs.
 pub(crate) const DISABLE_SYMMETRY_PATH: &str = "paint.symmetryDisable";
 
@@ -144,28 +149,40 @@ pub(crate) const DISABLE_SYMMETRY_PATH: &str = "paint.symmetryDisable";
 /// layer path the symmetry was made from.
 fn is_active_symmetry(st: &photocraft_engine::DocState, key: &PathRef) -> bool {
     match key {
-        PathRef::Saved(i) => st.doc.paths.get(*i).is_some_and(|p| photocraft_engine::symmetry_cmds::is_symmetry_of(st.symmetry.as_ref(), p)),
+        PathRef::Saved(i) => st.doc.paths.get(*i).is_some_and(|p| is_symmetry_of(st.symmetry.as_ref(), p)),
         // A layer's path is the symmetry only on the layer it was taken from.
         PathRef::Layer(id) => match st.symmetry.as_ref() {
-            Some(photocraft_engine::symmetry_cmds::PaintingSymmetry::Path(axis)) if axis.source == "layer" => {
-                axis.layer.or(st.active_layer) == Some(photocraft_doc::LayerId(*id))
-            }
+            Some(PaintingSymmetry::Path(axis)) if axis.source == "layer" => axis.layer.or(st.active_layer) == Some(photocraft_doc::LayerId(*id)),
             _ => false,
         },
         _ => name_of(&st.doc, key).is_some_and(|name| st.symmetry.as_ref().and_then(|sym| sym.path_source()) == Some(name.as_str())),
     }
 }
 
-/// The app's entries at the end of a row's menu, after a separator: Make Symmetry Path (greyed on the
-/// row that is already the active symmetry) and Disable Symmetry Path (greyed while no symmetry is on).
+/// Make replaces the current symmetry. Saved straight rulers can also be used together.
 pub(crate) fn symmetry_entries(app: &PhotocraftApp, key: &PathRef) -> Vec<MenuRow<String>> {
     let Some(st) = app.session.active() else { return Vec::new() };
     let named = name_of(&st.doc, key).is_some();
-    vec![
-        Entry::separator().into(),
-        Entry::new(MAKE_SYMMETRY_PATH.to_owned(), tl!("Make Symmetry Path").to_string()).enabled(named && !is_active_symmetry(st, key)).into(),
-        Entry::new(DISABLE_SYMMETRY_PATH.to_owned(), tl!("Disable Symmetry Path").to_string()).enabled(st.symmetry.is_some()).into(),
-    ]
+    let active = is_active_symmetry(st, key);
+    let multiple = matches!(st.symmetry, Some(PaintingSymmetry::Rulers(_)));
+    let mut rows =
+        vec![Entry::separator().into(), Entry::new(MAKE_SYMMETRY_PATH.to_owned(), tl!("Make Symmetry Path").to_string()).enabled(named && !active).into()];
+    if let PathRef::Saved(i) = key {
+        if active {
+            let can_transform = crate::symmetry_ui::can_transform(app);
+            if can_extend_rulers(st) {
+                rows.push(Entry::new(NEW_RULER.to_owned(), tl!("Add New Ruler").to_string()).enabled(can_transform).into());
+            }
+            if multiple {
+                rows.push(Entry::new(TRANSFORM_RULER.to_owned(), tl!("Transform This Ruler").to_string()).enabled(can_transform).into());
+            }
+        } else if st.doc.paths.get(*i).is_some_and(|p| can_add_ruler(st, p)) {
+            rows.push(Entry::new(ADD_SYMMETRY_PATH.to_owned(), tl!("Add to Active Symmetry").to_string()).into());
+        }
+    }
+    let can_disable = if multiple { active } else { st.symmetry.is_some() };
+    rows.push(Entry::new(DISABLE_SYMMETRY_PATH.to_owned(), tl!("Disable Symmetry Path").to_string()).enabled(can_disable).into());
+    rows
 }
 
 /// Runs an engine command; an error goes to the status line.
@@ -272,13 +289,36 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             }
         }
         PathsEvent::Menu { key, command, .. } => {
-            let params = match command.as_str() {
-                MAKE_SYMMETRY_PATH => name_of(&doc, &key).map(|name| json!({"name": name})),
-                DISABLE_SYMMETRY_PATH => Some(json!({})),
-                _ => None,
-            };
-            if let Some(params) = params {
-                run(app, &command, params);
+            let Some(name) = name_of(&doc, &key) else { return };
+            match command.as_str() {
+                MAKE_SYMMETRY_PATH => {
+                    run(app, MAKE_SYMMETRY_PATH, json!({"name": name}));
+                }
+                ADD_SYMMETRY_PATH => {
+                    run(app, MAKE_SYMMETRY_PATH, json!({"name": name, "add": true}));
+                }
+                NEW_RULER | TRANSFORM_RULER if is_active_symmetry(st, &key) && crate::symmetry_ui::can_transform(app) => {
+                    let target = if command == NEW_RULER {
+                        let Some(result) = run(app, NEW_RULER, json!({"mode": "vertical", "history": true, "add": true})) else { return };
+                        let Some(path) = result["path"].as_str() else { return };
+                        path.to_owned()
+                    } else {
+                        name
+                    };
+                    app.ui.selected_path = Some(target);
+                    if let Err(e) = crate::symmetry_ui::begin(app) {
+                        app.ui.status = e;
+                        app.ui.status_error = true;
+                    }
+                }
+                DISABLE_SYMMETRY_PATH => {
+                    let multiple = matches!(st.symmetry, Some(PaintingSymmetry::Rulers(_)));
+                    let selected = crate::symmetry_ui::selected_ruler(app) == Some(&name);
+                    if run(app, DISABLE_SYMMETRY_PATH, if multiple { json!({"name": name}) } else { json!({}) }).is_some() && selected {
+                        app.ui.selected_path = None;
+                    }
+                }
+                _ => {}
             }
         }
         PathsEvent::Footer { button, rows, mods, .. } => {

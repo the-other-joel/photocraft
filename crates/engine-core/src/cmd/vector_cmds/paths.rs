@@ -132,14 +132,7 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
             match doc.paths.iter_mut().find(|q| q.name == n) {
                 Some(q) => {
                     q.path = merge(Some(&q.path), path)?;
-                    // A symmetry path edited into one that gives no symmetry is no longer the active one,
-                    // whether or not its symmetry is in force: it has none to give.
-                    if q.symmetry.as_ref().is_some_and(|sym| sym.active)
-                        && !crate::symmetry_cmds::gives_symmetry(q)
-                        && let Some(sym) = q.symmetry.as_mut()
-                    {
-                        sym.active = false;
-                    }
+                    crate::symmetry_cmds::check_edited_path(doc, &source);
                 }
                 None => doc.paths.push(NamedPath { name: n, path: merge(None, path)?, psd_raw: None, symmetry: None }),
             }
@@ -459,8 +452,10 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
                 PathMap::Warp(w) => map_path(path, None, Some(w))?,
             },
         };
+        crate::symmetry_cmds::check_edited_path(doc, &name);
         Ok(())
     })?;
+    crate::symmetry_cmds::follow_ruler_edit(s, &name);
     Ok(out)
 }
 
@@ -476,7 +471,7 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
     let source = if is_work(name.as_deref()) { "work".to_owned() } else { name.clone().unwrap_or_default() };
     let follows = crate::symmetry_cmds::follows_path(s, &source);
     // A path symmetry names its source path, and "layer" names the active layer's path instead.
-    if follows && to == "layer" && s.active().and_then(|st| st.symmetry.as_ref()).and_then(|sym| sym.path_source()).is_some() {
+    if follows && to == "layer" {
         return Err(bad(CMD, "the path the painting symmetry is taken from cannot be named \"layer\""));
     }
     s.edit(if is_work(name.as_deref()) { "Save Path" } else { "Rename Path" }, |doc, _| {

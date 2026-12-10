@@ -1,4 +1,4 @@
-//! Per-document painting symmetry: straight presets or a sampled Bézier path.
+//! Per-document painting symmetry: straight presets, independent rulers or a sampled Bézier path.
 //! Path samples reflect across their nearest segment, including curved paths.
 
 use photocraft_doc::{
@@ -12,6 +12,11 @@ use photocraft_paint::{
 use serde_json::{Value, json};
 
 use crate::{DocState, EngineError, Result, Session, commands::CommandSpec};
+
+#[cfg(test)]
+mod ruler_tests;
+mod rulers;
+pub use rulers::{Ruler, box_path_for_ruler, can_add_ruler, can_extend_rulers};
 
 // Keep nearest-segment searches bounded for long interactive brush strokes.
 const MAX_SEGMENTS: usize = 1024;
@@ -33,12 +38,15 @@ pub enum PaintingSymmetry {
     /// A straight symmetry, and the name of the saved symmetry path it stands for (`None`: a tool
     /// setting, which no path stands for even when one draws the same axes).
     Preset(PresetSymmetry, Option<String>),
+    /// Independently placed, single-axis symmetry paths, in document order.
+    Rulers(Vec<Ruler>),
 }
 
 impl PaintingSymmetry {
     pub fn preset(&self) -> Option<PresetSymmetry> {
         match self {
             Self::Preset(p, _) => Some(*p),
+            Self::Rulers(group) => group.first().map(|r| r.preset),
             Self::Path(_) => None,
         }
     }
@@ -46,30 +54,37 @@ impl PaintingSymmetry {
     pub fn bound_path(&self) -> Option<&str> {
         match self {
             Self::Preset(_, bound) => bound.as_deref(),
+            Self::Rulers(group) => group.first().map(|r| r.name.as_str()),
             Self::Path(_) => None,
         }
     }
     pub fn path_source(&self) -> Option<&str> {
         match self {
             Self::Path(p) => Some(&p.source),
-            Self::Preset(..) => None,
+            Self::Preset(..) | Self::Rulers(_) => None,
         }
     }
     pub fn mirror_count(&self) -> usize {
         match self {
             Self::Path(_) => 1,
             Self::Preset(p, _) => p.mirror_count(),
+            Self::Rulers(group) => rulers::distinct(group).count(),
         }
     }
     pub fn reflected_passes(&self, points: &[StrokePoint]) -> Vec<Vec<StrokePoint>> {
         match self {
             Self::Path(axis) => vec![axis.reflect_points(points)],
             Self::Preset(p, _) => p.reflected_passes(points),
+            Self::Rulers(group) => rulers::distinct(group).flat_map(|preset| preset.reflected_passes(points)).collect(),
         }
     }
     pub fn inspect(&self) -> Value {
         match self {
             Self::Path(axis) => json!({"mode":"path", "source":axis.source, "segments":axis.segments.len()}),
+            Self::Rulers(group) => {
+                let members: Vec<_> = group.iter().map(|r| Self::Preset(r.preset, Some(r.name.clone())).inspect()).collect();
+                json!({"mode":"rulers", "rulers":members})
+            }
             Self::Preset(p, bound) if p.has_axes() => json!({"mode":p.mode.id(), "center":p.center, "rotation":p.rotation, "axes":p.axes, "path":bound}),
             Self::Preset(p, bound) => json!({"mode":p.mode.id(), "center":p.center, "rotation":p.rotation, "path":bound}),
         }
@@ -86,6 +101,13 @@ impl PaintingSymmetry {
             Self::Path(axis) => {
                 let segments = axis.segments.iter().map(|&[p, q]| Some([map(p)?, map(q)?])).collect::<Option<_>>()?;
                 Some(Self::Path(SymmetryAxis { segments, ..axis.clone() }))
+            }
+            Self::Rulers(group) => {
+                let mut moved = group.clone();
+                for r in &mut moved {
+                    r.preset = Self::Preset(r.preset, None).transform(a)?.preset()?;
+                }
+                Some(Self::Rulers(moved))
             }
             Self::Preset(p, bound) => {
                 // The first axis' direction through the map's linear part gives the new angle; a
@@ -159,6 +181,7 @@ fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The symmetry menu places a new symmetry as its own history state, as the reference does (#17381),
     // and as a new path "<Type> Symmetry N" in the Paths panel that becomes the active one (#17376).
+    let add = rulers::adding(p)?;
     if p.get("history").and_then(Value::as_bool) == Some(true) {
         let before = st.symmetry.clone();
         let path =
@@ -166,13 +189,19 @@ fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
         let name = new_path_name(&st.doc, mode);
         let symmetry = PaintingSymmetry::Preset(preset, Some(name.clone()));
         let result = symmetry.inspect();
-        symmetry_step(s, NEW_SYMMETRY_PATH, before, Some(symmetry), |doc| {
-            deactivate(doc);
+        let after = if add { rulers::with_ruler(st, Ruler { name: name.clone(), preset })? } else { symmetry };
+        symmetry_step(s, NEW_SYMMETRY_PATH, before, Some(after), |doc| {
+            if !add {
+                deactivate(doc);
+            }
             doc.paths.push(NamedPath { name, path, psd_raw: None, symmetry: Some(PathSymmetry { preset: Some(mode.id().to_owned()), active: true }) });
             Ok(())
         })?;
         Ok(result)
     } else {
+        if add {
+            return Err(EngineError::Other("adding a ruler requires history: true".into()));
+        }
         let symmetry = PaintingSymmetry::Preset(preset, None);
         let result = symmetry.inspect();
         set_here(s, Some(symmetry))?;
@@ -270,6 +299,7 @@ pub fn is_symmetry_of(symmetry: Option<&PaintingSymmetry>, named: &NamedPath) ->
     }
     match symmetry {
         Some(PaintingSymmetry::Path(axis)) => axis.source == named.name,
+        Some(PaintingSymmetry::Rulers(group)) => group.iter().any(|r| r.name == named.name),
         Some(PaintingSymmetry::Preset(_, bound)) => bound.as_deref() == Some(named.name.as_str()),
         None => false,
     }
@@ -314,16 +344,54 @@ fn draws_every_axis(preset: &PresetSymmetry, path: &Path, period: f64) -> bool {
         && directions.iter().all(|&d| drawn.iter().any(|&angle| along(angle, d)))
 }
 
-/// Whether the saved path `named` still gives a symmetry to mirror across.
-pub(crate) fn gives_symmetry(named: &NamedPath) -> bool {
-    symmetry_of_path(named).is_ok()
+/// A path edited down to a point can no longer contribute a reflection. Update its saved
+/// flag within the edit so the history step and the saved document agree.
+pub fn check_edited_path(doc: &mut Document, name: &str) {
+    if matches!(name, "layer" | "work") {
+        return;
+    }
+    let Some(i) = doc.paths.iter().position(|p| p.name == name && p.symmetry.as_ref().is_some_and(|s| s.active)) else { return };
+    // A loop with coincident endpoints still gives a sampled path, but has no straight axis.
+    let grouped = doc.paths.iter().any(|p| p.name != name && p.symmetry.as_ref().is_some_and(|s| s.active));
+    let valid = match symmetry_of_path(&doc.paths[i]) {
+        Ok(PaintingSymmetry::Path(_)) => !grouped,
+        Ok(_) => true,
+        Err(_) => false,
+    };
+    if !valid && let Some(sym) = doc.paths[i].symmetry.as_mut() {
+        sym.active = false;
+    }
+}
+
+/// Follow a saved ruler through Free Transform Path and Direct Selection too. A sampled path
+/// has its own transform command, which resamples the source and rolls back invalid moves.
+pub fn follow_ruler_edit(s: &mut Session, name: &str) {
+    if !matches!(name, "layer" | "work")
+        && s.active().and_then(|st| st.symmetry.as_ref()).is_some_and(|sym| match sym {
+            PaintingSymmetry::Rulers(group) => group.iter().any(|r| r.name == name),
+            _ => sym.bound_path() == Some(name),
+        })
+    {
+        follow_path_edit(s, name);
+    }
 }
 
 /// After a canvas edit moved the symmetry with the pixels: the saved path it stands for, moved by
 /// the same edit, is drawn anew when the symmetry had to square its axes up again (an uneven Image
 /// Size of turned axes), so the path keeps drawing the symmetry in force.
 pub(crate) fn redraw_bound_path(st: &mut DocState) {
-    let Some(PaintingSymmetry::Preset(preset, Some(name))) = st.symmetry.clone() else { return };
+    match st.symmetry.clone() {
+        Some(PaintingSymmetry::Preset(preset, Some(name))) => redraw_preset(st, preset, &name),
+        Some(PaintingSymmetry::Rulers(group)) => {
+            for r in group {
+                redraw_preset(st, r.preset, &r.name);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn redraw_preset(st: &mut DocState, preset: PresetSymmetry, name: &str) {
     let Some(i) = st.doc.paths.iter().position(|named| named.name == name) else { return };
     if draws(&preset, &st.doc.paths[i]) {
         return;
@@ -334,9 +402,14 @@ pub(crate) fn redraw_bound_path(st: &mut DocState) {
     }
 }
 
-/// The painting symmetry a document opens with: its active symmetry path's, if it has one.
+/// Rebuild independent rulers from the saved flags, retaining the original single-path behaviour.
 pub(crate) fn active_in(doc: &Document) -> Option<PaintingSymmetry> {
-    doc.paths.iter().find(|p| p.symmetry.as_ref().is_some_and(|sym| sym.active)).and_then(|p| symmetry_of_path(p).ok())
+    let mut active = doc.paths.iter().filter(|p| p.symmetry.as_ref().is_some_and(|sym| sym.active));
+    let first = active.next()?;
+    if let Some(second) = active.next() {
+        return rulers::from_paths([first, second].into_iter().chain(active)).or_else(|| symmetry_of_path(first).ok());
+    }
+    symmetry_of_path(first).ok()
 }
 
 /// No path of `doc` is the active symmetry any more; they stay symmetry paths.
@@ -363,6 +436,7 @@ pub(crate) fn follows_path(s: &Session, name: &str) -> bool {
 pub(crate) fn follow_path_edit(s: &mut Session, name: &str) {
     let Some(st) = s.active_mut() else { return };
     let symmetry = match name {
+        _ if matches!(st.symmetry, Some(PaintingSymmetry::Rulers(_))) => active_in(&st.doc),
         "work" => st.doc.work_path.as_ref().and_then(|path| SymmetryAxis::from_path("work".into(), path).ok()).map(PaintingSymmetry::Path),
         _ => st.doc.paths.iter().find(|named| named.name == name).and_then(|named| symmetry_of_path(named).ok()),
     };
@@ -378,7 +452,7 @@ pub(crate) fn follow_restored_document(st: &mut DocState) {
     let taken_from_paths = match &st.symmetry {
         Some(PaintingSymmetry::Preset(_, bound)) => bound.is_some(),
         Some(PaintingSymmetry::Path(axis)) => axis.layer.is_none() && axis.source != "layer",
-        None => true,
+        Some(PaintingSymmetry::Rulers(_)) | None => true,
     };
     if !taken_from_paths {
         return;
@@ -400,6 +474,12 @@ pub(crate) fn follow_restored_document(st: &mut DocState) {
 pub(crate) fn rename_source(s: &mut Session, from: &str, to: &str) {
     let Some(st) = s.active_mut() else { return };
     let renamed = match &st.symmetry {
+        Some(PaintingSymmetry::Rulers(group)) => {
+            let mut group = group.clone();
+            let Some(r) = group.iter_mut().find(|r| r.name == from) else { return };
+            r.name = to.to_owned();
+            PaintingSymmetry::Rulers(group)
+        }
         Some(PaintingSymmetry::Path(axis)) if axis.source == from => PaintingSymmetry::Path(SymmetryAxis { source: to.to_owned(), ..axis.clone() }),
         Some(PaintingSymmetry::Preset(preset, Some(bound))) if bound == from => PaintingSymmetry::Preset(*preset, Some(to.to_owned())),
         _ => return,
@@ -508,7 +588,22 @@ pub(crate) fn edit_moved(st: &mut DocState, before: Option<PaintingSymmetry>) {
 /// The history just moved one state (Undo, Redo, a step of a History panel jump, a rollback): a
 /// state that keeps a symmetry brings it back. Any other state keeps the symmetry in force, as no
 /// step between it and its neighbour changed it.
-pub(crate) fn restore_state_symmetry(st: &mut DocState) {
+/// During a History panel jump, `intermediate` holds the document reached by this step.
+pub(crate) fn restore_state_symmetry(st: &mut DocState, before: &Document, intermediate: Option<&Document>) {
+    let after = intermediate.unwrap_or(&st.doc);
+    // Last Used survives history navigation. A path rename replaces its name in place,
+    // so follow that change in either direction even while the group is switched off.
+    if matches!(st.last_symmetry, Some(PaintingSymmetry::Rulers(_)))
+        && (st.history.undo_label() == Some("Rename Path") || st.history.redo_label() == Some("Rename Path"))
+        && before.paths.len() == after.paths.len()
+        && let Some((old, new)) = before.paths.iter().zip(&after.paths).find(|(a, b)| a.name != b.name)
+        && old.path == new.path
+        && old.symmetry == new.symmetry
+        && !after.paths.iter().any(|p| p.name == old.name)
+    {
+        let name = new.name.clone();
+        rename_last_used(st, &old.name, &name);
+    }
     let Some(current) = st.history.row_id(st.history.past_len()) else { return };
     if let Some((_, symmetry)) = st.state_symmetry.iter().find(|(id, _)| *id == current) {
         st.symmetry = symmetry.clone();
@@ -565,7 +660,9 @@ fn preset_map(p: &Value, center: [f64; 2]) -> Result<photocraft_geom::Affine> {
 fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let before = st.symmetry.clone().ok_or_else(|| EngineError::Other("no active painting symmetry".into()))?;
-    match &before {
+    let ruler = p.get("ruler").map(|v| v.as_str().ok_or_else(|| EngineError::Other("ruler must be a path name".into()))).transpose()?;
+    let target = rulers::target(&before, ruler).ok_or_else(|| EngineError::Other("that ruler is no longer active".into()))?;
+    match &target {
         PaintingSymmetry::Preset(preset, _) => {
             let map = preset_map(p, preset.center)?;
             // An axis the map takes to a point has no direction left to mirror across.
@@ -573,8 +670,16 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
             if preset.directions().iter().any(|&[dx, dy]| (m0 * dx + m2 * dy).hypot(m1 * dx + m3 * dy) <= 1e-9) {
                 return Err(EngineError::Other("the transform would collapse the symmetry's axes".into()));
             }
-            let after = before.transform(&map).ok_or_else(|| EngineError::Other("the symmetry would leave the coordinate limits".into()))?;
+            let after = target.transform(&map).ok_or_else(|| EngineError::Other("the symmetry would leave the coordinate limits".into()))?;
             let moved = after.preset().ok_or_else(|| EngineError::Other("the symmetry would leave the coordinate limits".into()))?;
+            let after = if let PaintingSymmetry::Rulers(group) = &before {
+                let mut group = group.clone();
+                let r = group.iter_mut().find(|r| Some(r.name.as_str()) == target.bound_path()).ok_or_else(|| EngineError::Other("no active ruler".into()))?;
+                r.preset = moved;
+                PaintingSymmetry::Rulers(group)
+            } else {
+                after
+            };
             let result = after.inspect();
             // The symmetry path that is this symmetry moves with it, so the Paths panel shows where
             // the axes went. A path marked active that a tool setting replaced stays where it is.
@@ -582,7 +687,7 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
             // two axes, which the symmetry fits square again), the path is drawn anew from it.
             let st = s.active().ok_or(EngineError::NoDocument)?;
             let canvas = [st.doc.size.width, st.doc.size.height];
-            let path = match st.doc.paths.iter().position(|named| is_symmetry_of(Some(&before), named)) {
+            let path = match st.doc.paths.iter().position(|named| is_symmetry_of(Some(&target), named)) {
                 Some(i) => {
                     let mut named = st.doc.paths[i].clone();
                     named.path = named.path.transform(&map);
@@ -603,6 +708,7 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
             })?;
             Ok(result)
         }
+        PaintingSymmetry::Rulers(_) => Err(EngineError::Other("choose a single ruler to transform".into())),
         PaintingSymmetry::Path(axis) => {
             let source = axis.source.clone();
             let from = s.active().and_then(|st| st.history.row_id(st.history.past_len()));
@@ -652,19 +758,21 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
 pub fn box_path(s: &Session) -> Option<Path> {
     let st = s.active()?;
     match st.symmetry.as_ref()? {
-        PaintingSymmetry::Preset(p, _) => {
-            let size = [f64::from(st.doc.size.width), f64::from(st.doc.size.height)];
-            let mut segments = p.segments(size);
-            if segments.is_empty() {
-                let half = size[0].max(size[1]).max(1.0) / 2.0;
-                let [cx, cy] = p.center;
-                segments = p.directions().into_iter().map(|[dx, dy]| [[cx - dx * half, cy - dy * half], [cx + dx * half, cy + dy * half]]).collect();
-            }
-            let subpaths: Vec<_> = segments.into_iter().map(|[a, b]| photocraft_doc::vector::Subpath::polyline(&[(a[0], a[1]), (b[0], b[1])])).collect();
-            (!subpaths.is_empty()).then(|| Path::new(subpaths))
-        }
         PaintingSymmetry::Path(axis) => source_path(s, &axis.source, axis.layer).ok(),
+        symmetry => preset_box_path(st, symmetry.preset()?),
     }
+}
+
+fn preset_box_path(st: &DocState, p: PresetSymmetry) -> Option<Path> {
+    let size = [f64::from(st.doc.size.width), f64::from(st.doc.size.height)];
+    let mut segments = p.segments(size);
+    if segments.is_empty() {
+        let half = size[0].max(size[1]).max(1.0) / 2.0;
+        let [cx, cy] = p.center;
+        segments = p.directions().into_iter().map(|[dx, dy]| [[cx - dx * half, cy - dy * half], [cx + dx * half, cy + dy * half]]).collect();
+    }
+    let subpaths: Vec<_> = segments.into_iter().map(|[a, b]| photocraft_doc::vector::Subpath::polyline(&[(a[0], a[1]), (b[0], b[1])])).collect();
+    (!subpaths.is_empty()).then(|| Path::new(subpaths))
 }
 
 impl SymmetryAxis {
@@ -769,6 +877,9 @@ fn source_path(s: &Session, name: &str, layer: Option<LayerId>) -> Result<Path> 
 /// its whole axes as when it was chosen.
 fn enable(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).unwrap_or("work");
+    if rulers::adding(p)? {
+        return rulers::add_saved(s, name);
+    }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let saved = st.doc.paths.iter().find(|path| name != "work" && name != "layer" && path.name == name);
     let symmetry = match saved {
@@ -781,6 +892,7 @@ fn enable(s: &mut Session, p: &Value) -> Result<Value> {
     let segments = match &symmetry {
         PaintingSymmetry::Path(axis) => axis.segments.len(),
         PaintingSymmetry::Preset(preset, _) => preset.directions().len(),
+        PaintingSymmetry::Rulers(group) => group.len(),
     };
     let saved = saved.is_some();
     let before = st.symmetry.clone();
@@ -795,9 +907,31 @@ fn enable(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"enabled": true, "source": name, "segments": segments}))
 }
 
-/// Symmetry Off: no symmetry, one Symmetry Path state. The symmetry paths stay, as plain rows.
-fn disable(s: &mut Session) -> Result<Value> {
-    let before = s.active().and_then(|st| st.symmetry.clone());
+/// Disable one saved path or switch off the entire symmetry in one Symmetry Path state.
+fn disable(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let before = st.symmetry.clone();
+    if let Some(value) = p.get("name") {
+        let name = value.as_str().ok_or_else(|| EngineError::Other("name must be a path name".into()))?;
+        if !st.doc.paths.iter().any(|path| path.name == name && is_symmetry_of(before.as_ref(), path)) {
+            return Err(EngineError::Other("that symmetry path is no longer active".into()));
+        }
+        if let Some(PaintingSymmetry::Rulers(group)) = &before {
+            let mut remaining = group.clone();
+            remaining.retain(|r| r.name != name);
+            let after = match remaining.as_slice() {
+                [r] => PaintingSymmetry::Preset(r.preset, Some(r.name.clone())),
+                _ => PaintingSymmetry::Rulers(remaining),
+            };
+            symmetry_step(s, SYMMETRY_PATH, before, Some(after), |doc| {
+                if let Some(sym) = doc.paths.iter_mut().find(|p| p.name == name).and_then(|p| p.symmetry.as_mut()) {
+                    sym.active = false;
+                }
+                Ok(())
+            })?;
+            return Ok(json!({"enabled":true}));
+        }
+    }
     symmetry_step(s, SYMMETRY_PATH, before.clone(), None, |doc| {
         deactivate(doc);
         Ok(())
@@ -823,6 +957,9 @@ fn last_used(s: &Session) -> std::result::Result<PaintingSymmetry, String> {
     match last {
         PaintingSymmetry::Preset(_, None) => Ok(last.clone()),
         PaintingSymmetry::Preset(_, Some(bound)) => saved(bound),
+        PaintingSymmetry::Rulers(group) => {
+            rulers::from_paths(st.doc.paths.iter().filter(|p| group.iter().any(|r| r.name == p.name))).ok_or_else(|| "the symmetry rulers are gone".to_owned())
+        }
         // `"work"` and `"layer"` name the work path and the path of the layer the axis was taken
         // from, never a saved path of that name.
         PaintingSymmetry::Path(axis) if axis.source == "work" || axis.source == "layer" => {
@@ -839,13 +976,14 @@ fn last_used(s: &Session) -> std::result::Result<PaintingSymmetry, String> {
 fn restore_last_used(s: &mut Session) -> Result<Value> {
     let symmetry = last_used(s).map_err(EngineError::Other)?;
     let result = symmetry.inspect();
-    let path = match &symmetry {
-        PaintingSymmetry::Path(axis) if axis.source != "work" && axis.source != "layer" => Some(axis.source.clone()),
-        _ => symmetry.bound_path().map(str::to_owned),
+    let paths = match &symmetry {
+        PaintingSymmetry::Path(axis) if axis.source != "work" && axis.source != "layer" => vec![axis.source.clone()],
+        PaintingSymmetry::Rulers(group) => group.iter().map(|r| r.name.clone()).collect(),
+        _ => symmetry.bound_path().map(str::to_owned).into_iter().collect(),
     };
     symmetry_step(s, SYMMETRY_PATH, None, Some(symmetry), |doc| {
         deactivate(doc);
-        if let Some(named) = doc.paths.iter_mut().find(|named| path.as_deref() == Some(named.name.as_str())) {
+        for named in doc.paths.iter_mut().filter(|p| paths.contains(&p.name)) {
             let preset = named.symmetry.take().and_then(|sym| sym.preset);
             named.symmetry = Some(PathSymmetry { preset, active: true });
         }
@@ -882,6 +1020,11 @@ pub(crate) fn rename_last_used(st: &mut DocState, from: &str, to: &str) {
         return;
     }
     match st.last_symmetry.as_mut() {
+        Some(PaintingSymmetry::Rulers(group)) => {
+            if let Some(r) = group.iter_mut().find(|r| r.name == from) {
+                r.name = to.to_owned();
+            }
+        }
         Some(PaintingSymmetry::Path(axis)) if axis.source == from => axis.source = to.to_owned(),
         Some(PaintingSymmetry::Preset(_, Some(bound))) if bound == from => *bound = to.to_owned(),
         _ => {}
@@ -889,7 +1032,7 @@ pub(crate) fn rename_last_used(st: &mut DocState, from: &str, to: &str) {
 }
 
 /// Before Delete Path: the history state it starts from and the symmetry in force, when the path
-/// being deleted is the one path symmetry mirrors across. Deleting it leaves symmetry off (#17384).
+/// being deleted contributes to the painting symmetry (#17384).
 pub(crate) fn symmetry_before_path_delete(s: &Session, path: &str) -> Option<(u64, PaintingSymmetry)> {
     let st = s.active()?;
     let symmetry = st.symmetry.clone()?;
@@ -902,13 +1045,15 @@ pub(crate) fn symmetry_before_path_delete(s: &Session, path: &str) -> Option<(u6
     Some((st.history.row_id(st.history.past_len())?, symmetry))
 }
 
-/// After Delete Path removed the path `before` was taken from: symmetry is off, and undoing that
-/// step puts the one it was back.
+/// After Delete Path, any other active rulers stay in force. Undo restores the removed one.
 pub(crate) fn path_deleted(s: &mut Session, before: Option<(u64, PaintingSymmetry)>) {
     let Some(st) = s.active_mut() else { return };
     let Some((from, symmetry)) = before else { return };
-    st.symmetry = None;
-    remember_step(st, Some(from), Some(symmetry), None);
+    st.symmetry = match &symmetry {
+        PaintingSymmetry::Rulers(_) => active_in(&st.doc),
+        _ => None,
+    };
+    remember_step(st, Some(from), Some(symmetry), st.symmetry.clone());
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -918,7 +1063,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Set Painting Symmetry",
             menu: &[],
             shortcut: None,
-            params: r#"{"mode":"vertical|horizontal|dual|diagonal|radial|mandala","center":[x,y]?,"rotation":degrees?,"axes":segments?,"history":bool?} (history: true records a New Symmetry Path state and adds the path "<Type> Symmetry N" as the active symmetry path, as the symmetry menu does; without it the symmetry is a tool setting with no state and no path. With no rotation, Diagonal uses an axis through the chosen center, parallel to the canvas diagonal. For Diagonal, an explicit rotation is an offset from the fixed 45° axis, so 0 gives 45°. axes is the Segment Count: radial 2..=12 (default 5) paints that many turned copies, mandala 3..=10 (default 3) twice as many, each turn also mirrored.)"#,
+            params: r#"{"mode":"vertical|horizontal|dual|diagonal|radial|mandala","center":[x,y]?,"rotation":degrees?,"axes":segments?,"history":bool?,"add":bool?} (add: true with history: true adds a straight ruler to the active rulers, up to 19. history: true records a New Symmetry Path state and adds the path "<Type> Symmetry N" as the active symmetry path, as the symmetry menu does; without it the symmetry is a tool setting with no state and no path. With no rotation, Diagonal uses an axis through the chosen center, parallel to the canvas diagonal. For Diagonal, an explicit rotation is an offset from the fixed 45° axis, so 0 gives 45°. axes is the Segment Count: radial 2..=12 (default 5) paints that many turned copies, mandala 3..=10 (default 3) twice as many, each turn also mirrored.)"#,
             enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             run: set_preset,
             journal: true,
@@ -928,7 +1073,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Transform Symmetry",
             menu: &[],
             shortcut: None,
-            params: r##"{"matrix":[a,b,c,d,e,f]?,"rect":[x0,y0,x1,y1]?,"quad":[[x,y]×4]?,"style"|"mesh"|"warp":…?,"translateX":px?,"translateY":px?,"scaleX":factor?,"scaleY":factor?,"angle":degrees?} — moves the painting symmetry, one Transform Path state. A straight symmetry takes `matrix`, or `rect` and `quad` (Distort/Perspective); a path symmetry takes these as path.transform does, Warp included"##,
+            params: r##"{"ruler":savedPathName?,"matrix":[a,b,c,d,e,f]?,"rect":[x0,y0,x1,y1]?,"quad":[[x,y]×4]?,"style"|"mesh"|"warp":…?,"translateX":px?,"translateY":px?,"scaleX":factor?,"scaleY":factor?,"angle":degrees?} — moves the named active ruler (default first) or the single symmetry in one Transform Path state. A straight symmetry takes `matrix`, or `rect` and `quad` (Distort/Perspective); a path symmetry takes these as path.transform does, Warp included"##,
             enabled: |s| s.active().filter(|st| st.symmetry.is_some()).map(|_| ()).ok_or_else(|| "no active painting symmetry".into()),
             run: transform,
             journal: true,
@@ -938,7 +1083,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Make Symmetry Path",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":"work"|"layer"|savedPathName="work"} — mirror Brush, Pencil and Eraser strokes across the path; a saved path becomes the active symmetry path. One Symmetry Path history state"##,
+            params: r##"{"name":"work"|"layer"|savedPathName="work","add":bool?} — add: true includes a saved straight ruler alongside the active rulers. Otherwise mirror Brush, Pencil and Eraser strokes across the path; a saved path becomes the active symmetry path. One Symmetry Path history state"##,
             enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             run: enable,
             journal: true,
@@ -948,9 +1093,9 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Disable Painting Symmetry",
             menu: &[],
             shortcut: None,
-            params: "{}",
+            params: r#"{"name":savedPathName?} — disable one active path or omit name to turn off all symmetry"#,
             enabled: |s| s.active().filter(|st| st.symmetry.is_some()).map(|_| ()).ok_or_else(|| "no active painting symmetry".into()),
-            run: |s, _| disable(s),
+            run: disable,
             journal: true,
         },
         CommandSpec {

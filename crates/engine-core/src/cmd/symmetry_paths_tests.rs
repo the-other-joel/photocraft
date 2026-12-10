@@ -34,6 +34,7 @@ fn last_step(s: &Session) -> String {
 fn in_force(s: &Session) -> Option<String> {
     match s.active().unwrap().symmetry.as_ref()? {
         PaintingSymmetry::Preset(p, _) => Some(p.mode.id().to_owned()),
+        PaintingSymmetry::Rulers(_) => Some("rulers".to_owned()),
         PaintingSymmetry::Path(axis) => Some(format!("path:{}", axis.source)),
     }
 }

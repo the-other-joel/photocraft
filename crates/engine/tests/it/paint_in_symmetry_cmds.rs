@@ -1,4 +1,4 @@
-//! Tests that run paint commands, moved from the engine-core `symmetry_cmds` tests: 7 test(s).
+//! Painting symmetry through the live and committed stroke renderers.
 
 mod preset_tests {
     use photocraft_engine::Session;
@@ -59,6 +59,67 @@ mod preset_tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn direct_selection_moves_the_painted_reflection_with_its_ruler() {
+        let mut s = session(8, "rgb");
+        let first = s.execute("paint.setSymmetry", json!({"mode":"vertical", "center":[30,30], "history":true})).unwrap();
+        s.execute("paint.setSymmetry", json!({"mode":"vertical", "center":[50,30], "history":true, "add":true})).unwrap();
+        s.execute("path.moveAnchors", json!({"name":first["path"], "anchors":[[0,0],[0,1]], "move":[5,0]})).unwrap();
+        s.execute("paint.stroke", json!({"points":[[40,30]], "size":5, "hardness":1.0, "color":"#000000"})).unwrap();
+        assert!(pixel(&s, 20, 30)[0] > 0.99, "the old mirror disappeared");
+        for x in [30, 40, 60] {
+            assert!(pixel(&s, x, 30)[0] < 0.1, "missing mark at x={x}");
+        }
+    }
+
+    #[test]
+    fn parallel_rulers_mirror_only_the_original_and_undo_as_one_stroke() {
+        for (command, erase) in [("paint.stroke", false), ("paint.pencil", false), ("paint.stroke", true)] {
+            let mut s = session(8, "rgb");
+            if erase {
+                s.execute("layer.new.layer", json!({})).unwrap();
+                s.execute("edit.fill", json!({"color":"#000000"})).unwrap();
+            }
+            let first = s.execute("paint.setSymmetry", json!({"mode":"vertical","center":[32,30],"history":true})).unwrap();
+            s.execute("paint.setSymmetry", json!({"mode":"vertical","center":[48,30],"history":true})).unwrap();
+            s.execute("paint.symmetryFromPath", json!({"name":first["path"],"add":true})).unwrap();
+
+            // The left mirror coincides with the first part of the stroke, then splits off.
+            let points = [[32.0, 10.0], [32.0, 20.0], [40.0, 36.0], [40.0, 48.0]];
+            let mut params = json!({"points":[points[0]],"size":5,"hardness":1.0,"opacity":0.5,"color":"#000000","erase":erase,"smoothing":0.0,"seed":7});
+            let before = s.active().unwrap().doc.clone();
+            let past = s.active().unwrap().history.past_len();
+            let mut live = LiveStroke::begin_with(&s, command, &params).unwrap();
+            for [x, y] in points.into_iter().skip(1) {
+                live.push(&[StrokePoint::without_pressure(x, y)]).unwrap();
+            }
+            params["points"] = json!(points);
+            s.execute(command, params).unwrap();
+            let st = s.active().unwrap();
+            assert_eq!(st.history.past_len(), past + 1);
+            let preview = live.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+            let channel = if erase { 3 } else { 0 };
+            for (x, y) in [(32, 15), (64, 15), (24, 42), (40, 42), (56, 42)] {
+                assert!((pixel(&s, x, y)[channel] - 0.5).abs() < 0.02, "{command} erase={erase} expected one half-opacity mark at {x},{y}");
+            }
+            // Reflecting either copy of x=40 again across the other ruler would paint x=8 or x=72.
+            for x in [8, 72] {
+                assert!(pixel(&s, x, 42)[channel] > 0.99, "unexpected chained reflection at x={x}");
+            }
+            for y in 0..61 {
+                for x in 0..81 {
+                    let (a, b) = (pixel(&s, x, y), preview.rgba(x, y));
+                    assert!((0..4).all(|i| (a[i] - b[i]).abs() < 0.02), "{command} erase={erase} preview differs at {x},{y}");
+                }
+            }
+            let after = st.doc.clone();
+            assert!(s.undo());
+            assert_eq!(s.active().unwrap().doc, before);
+            assert!(s.redo());
+            assert_eq!(s.active().unwrap().doc, after);
         }
     }
 

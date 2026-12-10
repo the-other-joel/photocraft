@@ -5,7 +5,7 @@
 use craft::draw::ui::paths::PathsEvent;
 use craft::ui::menu::MenuRow;
 
-use super::paths_panel::{DISABLE_SYMMETRY_PATH, MAKE_SYMMETRY_PATH, apply, symmetry_entries};
+use super::paths_panel::{ADD_SYMMETRY_PATH, DISABLE_SYMMETRY_PATH, MAKE_SYMMETRY_PATH, NEW_RULER, TRANSFORM_RULER, apply, symmetry_entries};
 use super::*;
 use crate::direct_select::PathRef;
 
@@ -65,6 +65,54 @@ fn the_entries_run_their_commands_on_the_rows_path() {
     apply(&mut app, PathsEvent::menu(PathRef::Saved(0), DISABLE_SYMMETRY_PATH));
     assert!(app.session.active().unwrap().symmetry.is_none(), "Disable Symmetry Path turns symmetry off");
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Symmetry Path"));
+}
+
+#[test]
+fn paths_can_add_position_disable_and_reactivate_an_individual_ruler() {
+    let mut app = app();
+    app.ui.tool = Tool::Brush;
+    let first = app.run("paint.setSymmetry", json!({"mode": "horizontal", "history": true})).unwrap();
+    let row = |app: &PhotocraftApp, name: &str| PathRef::Saved(app.session.active().unwrap().doc.paths.iter().position(|p| p.name == name).unwrap());
+    let horizontal = row(&app, first["path"].as_str().unwrap());
+    let offers = |app: &PhotocraftApp, row: &PathRef, id: &str| entries(app, row).contains(&(id.to_owned(), true));
+    assert!(offers(&app, &horizontal, NEW_RULER));
+    apply(&mut app, PathsEvent::menu(horizontal, NEW_RULER));
+    let new_name = app.ui.selected_path.clone().expect("the new ruler is selected");
+    let vertical = row(&app, &new_name);
+    assert_ne!(horizontal, vertical);
+    let visible = |app: &PhotocraftApp| crate::symmetry_ui::shown_guides(app).unwrap().map(|(name, _)| name.unwrap().to_owned()).collect::<Vec<_>>();
+    assert!(crate::symmetry_ui::in_box(&app));
+    assert_eq!(visible(&app), [first["path"].as_str().unwrap()], "the box draws the new ruler");
+    crate::transform_tool::cancel(&mut app);
+    assert_eq!(visible(&app).len(), 2);
+
+    assert!(!offers(&app, &PathRef::Saved(0), DISABLE_SYMMETRY_PATH), "an unrelated path cannot turn the group off");
+    assert!(offers(&app, &horizontal, TRANSFORM_RULER));
+    apply(&mut app, PathsEvent::menu(horizontal, TRANSFORM_RULER));
+    assert_eq!(visible(&app), [new_name.as_str()], "the box frames the row that opened the menu");
+    crate::transform_tool::cancel(&mut app);
+
+    apply(&mut app, PathsEvent::menu(horizontal, DISABLE_SYMMETRY_PATH));
+    assert_eq!(app.session.active().unwrap().symmetry.as_ref().unwrap().bound_path(), Some(new_name.as_str()));
+    assert!(offers(&app, &horizontal, ADD_SYMMETRY_PATH));
+    apply(&mut app, PathsEvent::menu(horizontal, ADD_SYMMETRY_PATH));
+    assert_eq!(visible(&app).len(), 2);
+    assert!(!crate::symmetry_ui::in_box(&app));
+
+    app.run("paint.symmetryHide", json!({"hidden": true})).unwrap();
+    assert!(crate::symmetry_ui::shown_guides(&app).is_none());
+    let doc = app.session.active().unwrap().doc.id;
+    assert!(overlay::overlay_paths(&app, doc).is_empty(), "no selected path left over the hidden guides");
+    app.run("paint.symmetryHide", json!({"hidden": false})).unwrap();
+    assert_eq!(visible(&app).len(), 2);
+
+    app.ui.selected_path = Some(new_name.clone());
+    apply(&mut app, PathsEvent::menu(horizontal, DISABLE_SYMMETRY_PATH));
+    app.run("paint.symmetryHide", json!({"hidden": true})).unwrap();
+    assert!(overlay::overlay_paths(&app, doc).is_empty(), "the last remaining ruler can be hidden too");
+    apply(&mut app, PathsEvent::menu(horizontal, ADD_SYMMETRY_PATH));
+    apply(&mut app, PathsEvent::menu(vertical, DISABLE_SYMMETRY_PATH));
+    assert!(overlay::overlay_paths(&app, doc).is_empty(), "the disabled ruler is no longer targeted");
 }
 
 /// A layer's path is the symmetry only on the layer it was taken from: with another layer's vector

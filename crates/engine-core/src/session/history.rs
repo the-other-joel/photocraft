@@ -66,7 +66,7 @@ impl Session {
                 let keep_clean = st.keeps_clean(&before);
                 restore_target(st, layers);
                 channel_cmds::restore_view_after_undo(st, left);
-                crate::symmetry_cmds::restore_state_symmetry(st);
+                crate::symmetry_cmds::restore_state_symmetry(st, &before, None);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
@@ -110,7 +110,7 @@ impl Session {
                 let keep_clean = st.keeps_clean(&before);
                 restore_target(st, layers);
                 channel_cmds::restore_view_after_redo(st, left);
-                crate::symmetry_cmds::restore_state_symmetry(st);
+                crate::symmetry_cmds::restore_state_symmetry(st, &before, None);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
@@ -163,7 +163,7 @@ impl Session {
         // Taking back a selection-only step keeps a clean document clean, as Undo does (#6865).
         let keep_clean = st.keeps_clean(&before);
         restore_target(st, layers);
-        crate::symmetry_cmds::restore_state_symmetry(st);
+        crate::symmetry_cmds::restore_state_symmetry(st, &before, None);
         st.bump_revision(keep_clean);
         st.last_damage = damage;
         st.record_damage();

@@ -90,7 +90,30 @@ tablets against Photoshop side by side.
 |---|---|
 | Vertical, Horizontal, Dual axis, Diagonal | done |
 | From a path (Make Symmetry Path) | done |
+| Independent straight rulers in the Paths panel | available with Brush, Pencil and Eraser |
 | Wavy, Circle, Spiral, Parallel Lines, Radial, Mandala | missing (#2659 was closed after the existing symmetry control became available in every theme, #2704) |
+
+### Painting with several rulers
+
+1. With Brush, Pencil or Eraser selected, choose Vertical, Horizontal or Diagonal from the
+   symmetry menu. Position the first ruler and press Enter.
+2. In **Paths**, right-click the active symmetry path and choose **Add New Ruler**. Move
+   or rotate the new vertical line and press Enter. To reuse a saved straight ruler,
+   right-click its row and choose **Add to Active Symmetry**.
+3. Use **Transform This Ruler** or **Disable Symmetry Path** on an active row to change
+   just that ruler. **Symmetry Off** turns off the whole set. **Last Used Symmetry**
+   brings it back. **Hide Symmetry** hides the guides while painting still mirrors.
+
+Each distinct line reflects the original stroke once. Two rulers give up to three marks,
+including the original. Coincident rulers share one reflection until you separate them.
+One Undo removes the entire stroke. A `.pcraft` document keeps up to 19 rulers active
+together. Choosing a fresh preset from the symmetry menu replaces the active set.
+
+For automation, start with `paint.setSymmetry` and `{"mode":"vertical","history":true}`.
+Pass `"add":true` on subsequent saved presets or to `paint.symmetryFromPath` with a saved
+straight ruler's `name`. Pass its path name as `ruler` to `paint.transformSymmetry` or
+as `name` to `paint.symmetryDisable`. Omitting the target transforms the first active ruler
+in Paths order or disables the whole set, respectively.
 
 ## Brush-based tools
 

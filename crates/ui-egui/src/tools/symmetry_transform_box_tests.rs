@@ -72,6 +72,37 @@ fn moving_the_box_moves_the_axis_strokes_mirror_across_and_undo_puts_it_back() {
 }
 
 #[test]
+fn transform_symmetry_keeps_the_ruler_chosen_when_the_box_opened() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let first = app.run("paint.setSymmetry", json!({"mode": "vertical", "center": [20,40], "history": true})).unwrap();
+    let second = app.run("paint.setSymmetry", json!({"mode": "vertical", "center": [60,40], "history": true, "add": true})).unwrap();
+    let first = first["path"].as_str().unwrap();
+    let second = second["path"].as_str().unwrap();
+    let x = |app: &PhotocraftApp, name: &str| {
+        let doc = &app.session.active().unwrap().doc;
+        doc.paths.iter().find(|p| p.name == name).unwrap().path.control_bounds().unwrap().0
+    };
+    let before = (x(&app, first), x(&app, second));
+    app.ui.selected_path = Some(second.to_owned());
+    pick(&mut app, &ctx, SymmetryCommand::Transform);
+    move_box(&mut app, 10.0);
+    app.ui.selected_path = Some(first.to_owned());
+    crate::transform_tool::commit(&mut app);
+    let after = (x(&app, first), x(&app, second));
+    assert_eq!(after.0, before.0, "a later selection cannot redirect the move");
+    assert!(after.1 > before.1, "the ruler in the box moved right");
+    app.ui.selected_path = None;
+    pick(&mut app, &ctx, SymmetryCommand::Transform);
+    move_box(&mut app, 10.0);
+    crate::transform_tool::commit(&mut app);
+    assert!(x(&app, first) > after.0, "the first ruler moves if no member is targeted");
+    assert_eq!(x(&app, second), after.1);
+    pick(&mut app, &ctx, SymmetryCommand::Off);
+    assert!(app.session.active().unwrap().symmetry.is_none(), "Symmetry Off disables the whole group");
+}
+
+#[test]
 fn transform_symmetry_opens_the_same_box_for_a_straight_and_a_path_symmetry() {
     let mut app = app();
     let ctx = app.ctx().clone();

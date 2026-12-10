@@ -102,9 +102,12 @@ fn edit_path(s: &mut Session, cmd: &str, p: &Value, label: &str, f: impl FnOnce(
         None => s.edit(label, |doc, _| {
             let path = path_mut(doc, &name, layer)?;
             f(path).map_err(|e| bad(cmd, e))?;
-            Ok(path_json(path))
+            let result = path_json(path);
+            photocraft_engine_core::symmetry_cmds::check_edited_path(doc, &name);
+            Ok(result)
         })?,
     };
+    photocraft_engine_core::symmetry_cmds::follow_ruler_edit(s, &name);
     Ok(json!({ "name": name, "path": path }))
 }
 
