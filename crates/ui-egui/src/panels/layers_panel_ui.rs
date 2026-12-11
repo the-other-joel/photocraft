@@ -29,6 +29,21 @@ pub(crate) enum LayersMenuCommand {
     /// Cmd+/ (`layer.lockLayers`) lock All directly.
     #[command(label = "Lock Layers…")]
     LockLayersDialog,
+    #[command(label = "Vertical")]
+    AddVerticalRuler,
+    #[command(label = "Horizontal")]
+    AddHorizontalRuler,
+    #[command(label = "Diagonal")]
+    AddDiagonalRuler,
+}
+
+pub(super) fn ruler_modes() -> [(LayersMenuCommand, &'static str, &'static str); 3] {
+    use LayersMenuCommand::*;
+    [(AddVerticalRuler, "vertical", tl!("Vertical")), (AddHorizontalRuler, "horizontal", tl!("Horizontal")), (AddDiagonalRuler, "diagonal", tl!("Diagonal"))]
+}
+
+fn can_add_ruler(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.active_layer.is_some()) && super::symmetry_rulers::can_add(app)
 }
 
 /// The saved name of a thumbnail size: the one rule both the saved entry and the panel's row menu use.
@@ -153,6 +168,7 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         // Duplicate Layer… opens the Duplicate Layer dialog, like Layer › Duplicate Layer… (#14615).
         command(DUPLICATE),
         command("layer.new.groupFromLayers"),
+        PanelRow::Submenu(tl!("Add Ruler").to_owned().into(), ruler_modes().into_iter().map(|(cmd, _, _)| PanelRow::Command(cmd.into())).collect()),
     ]);
     // Ungroup Layers, exports, Merge, Merge Visible and Create/Release Clipping Mask (#18480).
     if group_active {
@@ -203,6 +219,8 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
         row(LayersPanelCommands::CollapseAll, CommandState::new().enabled(app.session.is_enabled("layer.setExpanded"))),
         (CommandRef::from(LayersMenuCommand::LockLayersDialog), CommandState::new().enabled(app.session.is_enabled(LOCK_LAYERS))),
     ];
+    let enabled = can_add_ruler(app);
+    states.extend(ruler_modes().map(|(cmd, _, title)| (cmd.into(), CommandState::new().enabled(enabled).title(title))));
     if app.session.active().is_some_and(|st| st.selected_layers().len() > 1) {
         let duplicate = CommandState::new().enabled(crate::menus::is_enabled(app, DUPLICATE)).title(tl!("Duplicate Layers…"));
         states.push((CommandRef::new(DUPLICATE), duplicate));
@@ -236,6 +254,7 @@ struct StatesFacts<'a> {
     language: &'static str,
     show_filters: bool,
     clip: bool,
+    can_add_ruler: bool,
 }
 
 /// [`command_states`], derived from [`StatesFacts`].
@@ -245,6 +264,7 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
         language: crate::i18n::current().code(),
         show_filters: app.ui.layers_settings.show_filters,
         clip: app.session.prefs().interface.clip_thumbnails_to_layer_bounds,
+        can_add_ruler: can_add_ruler(app),
     };
     crate::app::framework::derived_states(app, name, &facts, || command_states(app))
 }
@@ -252,8 +272,15 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 /// Runs a fired settings command of the panel menu. `false` for every other command: PhotoCraft's `layer.arrange.*`
 /// bindings stay the one path of the stacking keys, and the catalogue commands run through the menus.
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
-    if LayersMenuCommand::from_ref(command).is_some() {
-        open_lock_layers(app);
+    if let Some(which) = LayersMenuCommand::from_ref(command) {
+        if which == LayersMenuCommand::LockLayersDialog {
+            open_lock_layers(app);
+        } else if let Some((_, mode, _)) = ruler_modes().into_iter().find(|(cmd, _, _)| *cmd == which)
+            && let Some(layer) = app.session.active().and_then(|st| st.active_layer)
+        {
+            let result = super::symmetry_rulers::add_for_layer(app, layer, mode);
+            report(app, result);
+        }
         return true;
     }
     let Some(which) = LayersPanelCommands::from_ref(command) else { return false };

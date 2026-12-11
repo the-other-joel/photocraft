@@ -32,6 +32,45 @@ fn mirror_x(app: &PhotocraftApp, x: f64) -> f64 {
 }
 
 #[test]
+fn butterfly_places_a_folder_mirror_then_a_child_with_four_stroke_positions() {
+    use photocraft_engine::symmetry_cmds::{resolve_stroke, ruler_parent};
+
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let background = app.session.active().unwrap().active_layer;
+    app.run("layer.new.layer", json!({"name":"Details"})).unwrap();
+    let details = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.groupLayers", json!({"name":"Arm"})).unwrap();
+    let folder = app.session.active().unwrap().active_layer.unwrap();
+    pick(&mut app, &ctx, SymmetryCommand::Mode(FwMode::Vertical));
+    let parent = app.ui.selected_path.clone().unwrap();
+    crate::transform_tool::commit(&mut app);
+    app.run("layer.select", json!({"layer":details.0,"mode":"replace"})).unwrap();
+    app.run("layer.new.layer", json!({"name":"Shading"})).unwrap();
+    let sibling = app.session.active().unwrap().active_layer;
+    app.run("layer.select", json!({"layer":details.0,"mode":"replace"})).unwrap();
+    pick(&mut app, &ctx, SymmetryCommand::Mode(FwMode::Vertical));
+    let child = app.ui.selected_path.clone().unwrap();
+    move_box(&mut app, -20.0);
+    crate::transform_tool::commit(&mut app);
+
+    let st = app.session.active().unwrap();
+    assert_eq!(ruler_parent(&st.doc, &child), Some(parent.clone()));
+    for (name, owner) in [(parent, folder), (child, details)] {
+        let path = st.doc.paths.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(path.symmetry.as_ref().unwrap().ruler.as_ref().unwrap().owner, Some(owner));
+    }
+    let stroke = |layer| resolve_stroke(st, layer, [15.0, 40.0]).unwrap();
+    assert!(stroke(background).is_none());
+    assert_eq!(stroke(sibling).unwrap().mirror_count(), 1);
+    let copies = stroke(Some(details)).unwrap().reflected_passes(&[StrokePoint::new(15.0, 40.0, 1.0)]);
+    assert_eq!(copies.len(), 3);
+    for x in [45.0, 55.0, 85.0] {
+        assert!(copies.iter().any(|pass| (pass[0].x - x).abs() < 1e-6), "missing reflection at {x}");
+    }
+}
+
+#[test]
 fn choosing_a_type_opens_the_box_and_enter_or_escape_keep_it_placed() {
     for enter in [true, false] {
         let mut app = app();

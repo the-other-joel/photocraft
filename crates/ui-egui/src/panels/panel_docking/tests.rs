@@ -25,6 +25,75 @@ fn saved(app: &PhotocraftApp) -> Value {
     serde_json::to_value(&app.ui.docking).unwrap()
 }
 
+#[test]
+fn symmetry_rulers_upgrade_recovers_the_old_float_without_replacing_the_workspace() {
+    let mut previous = app();
+    invoke(&mut previous, "window.panel.float", json!({"panel": "properties"})).unwrap();
+    invoke(&mut previous, "window.panel.float", json!({"panel": SYMMETRY_RULERS, "x": 9000})).unwrap();
+    invoke(&mut previous, "window.panel.channels", json!({"show": true})).unwrap();
+    // The original palette had no docked return location, whether saved open or closed.
+    let old = &previous.ui.docking;
+    let mut legacy = Workspace::from_parts(old.layout().clone(), old.hidden().to_vec(), Vec::new());
+    for closed in [false, true] {
+        if closed {
+            legacy.apply(Action::close(SYMMETRY_RULERS.to_owned()), false, |id| permissions(id)).unwrap();
+        }
+        let mut restored = app();
+        load_at_launch(&mut restored, &json!({"docking": legacy}));
+        assert!(floating(&restored, "properties"));
+        assert!(rulers_with_layers(&restored));
+        assert!(is_front(&restored, "channels"));
+        invoke(&mut restored, "window.panel.symmetryRulers", json!({})).unwrap();
+        assert!(rulers_in_front(&restored));
+        assert!(!is_front(&restored, "channels"));
+    }
+}
+
+#[test]
+fn symmetry_rulers_can_reveal_a_lost_float_or_a_collapsed_tab() {
+    let mut app = app();
+    invoke(&mut app, "window.panel.float", json!({"panel":SYMMETRY_RULERS,"x":9000})).unwrap();
+    assert!(floating(&app, SYMMETRY_RULERS));
+    invoke(&mut app, "window.panel.symmetryRulers", json!({})).unwrap();
+    assert!(rulers_in_front(&app) && rulers_with_layers(&app));
+    invoke(&mut app, "window.panel.minimize", json!({"panel":"layers","minimized":true})).unwrap();
+    invoke(&mut app, "window.panel.iconic", json!({"panel":"layers","iconic":true})).unwrap();
+    invoke(&mut app, "workspace.lock", json!({})).unwrap();
+    assert!(!rulers_in_front(&app));
+    show_panel(&mut app, SYMMETRY_RULERS, Some(true)).unwrap();
+    assert!(rulers_in_front(&app) && !iconic(&app, "layers") && !minimized(&app, "layers"));
+}
+
+#[test]
+fn symmetry_rulers_button_shows_the_tab_and_returns_to_layers() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width":100,"height":80})).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1920.0, 1030.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default())
+    });
+    crate::tool_memory::select(h.state_mut(), crate::state::Tool::Brush);
+    h.run_steps(8);
+    let label = "Toggle the Symmetry Rulers panel";
+    assert!(is_front(h.state(), "layers") && rulers_with_layers(h.state()));
+    assert_eq!(h.get_by_role_and_label(Role::Button, label).accesskit_node().toggled(), Some(Toggled::False));
+    h.get_by_role_and_label(Role::Button, label).focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(5);
+    assert!(rulers_in_front(h.state()));
+    assert!(h.query_by_role_and_label(Role::Button, "Add vertical ruler").is_some());
+    assert_eq!(h.get_by_role_and_label(Role::Button, label).accesskit_node().toggled(), Some(Toggled::True));
+    h.get_by_role_and_label(Role::Button, label).click();
+    h.run_steps(5);
+    assert!(is_front(h.state(), "layers") && rulers_with_layers(h.state()));
+    assert_eq!(h.get_by_role_and_label(Role::Button, label).accesskit_node().toggled(), Some(Toggled::False));
+}
+
 fn floating(app: &PhotocraftApp, panel: &str) -> bool {
     app.ui.docking.layout().floating.iter().any(|window| window.contains(panel))
 }

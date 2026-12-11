@@ -12,7 +12,7 @@ use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::Env;
 use craft::ui::value_drag::SliderScale;
-use photocraft_doc::Document;
+use photocraft_doc::{Document, LayerId};
 use photocraft_engine::symmetry_cmds::PaintingSymmetry;
 use photocraft_paint::symmetry::{PresetSymmetry, SymmetryMode};
 use serde::{Serialize, Serializer, ser::SerializeStruct};
@@ -185,7 +185,15 @@ pub fn begin(app: &mut PhotocraftApp) -> Result<(), String> {
     if !can_transform(app) {
         return Err("no painting symmetry available to transform".into());
     }
-    crate::transform_tool::begin_symmetry(app)
+    crate::transform_tool::begin_symmetry(app)?;
+    // The box now owns Enter. A context menu restores focus to its opener,
+    // so leaving the Layers list focused would also open Layer Style.
+    app.ctx().memory_mut(|memory| {
+        if let Some(opener) = memory.focused() {
+            memory.surrender_focus(opener);
+        }
+    });
+    Ok(())
 }
 
 /// Whether the open Free Transform box is Transform Symmetry's.
@@ -346,7 +354,8 @@ pub(crate) fn show_menu(input: &MenuInput, ui: &mut egui::Ui) -> Option<Symmetry
 /// Runs what the menu picked. The one place a symmetry command is mapped to the app's commands.
 pub(crate) fn pick(app: &mut PhotocraftApp, ctx: &egui::Context, command: SymmetryCommand) {
     // A box still over the symmetry being replaced frames what is no longer there.
-    if in_box(app) && command != SymmetryCommand::Transform {
+    let placing = in_box(app);
+    if placing && command != SymmetryCommand::Transform {
         crate::transform_tool::cancel(app);
     }
     let result = match command {
@@ -364,6 +373,15 @@ pub(crate) fn pick(app: &mut PhotocraftApp, ctx: &egui::Context, command: Symmet
             Some(mode) if mode.axes_range().is_some() => {
                 open_segments(app, mode);
                 return;
+            }
+            Some(mode @ (SymmetryMode::Horizontal | SymmetryMode::Vertical | SymmetryMode::Diagonal)) => {
+                // A type change during initial placement replaces that single preset. Once
+                // placed, keep the existing axes, including the owner's enclosing folders.
+                let owner = app.session.active().and_then(|st| st.active_layer);
+                let add = app.session.active().is_some_and(|st| {
+                    matches!(st.symmetry, Some(PaintingSymmetry::Rulers(_))) || (!placing && photocraft_engine::symmetry_cmds::can_extend_rulers(st))
+                });
+                place_ruler(app, mode.id(), owner, add)
             }
             Some(mode) => place(app, json!({"mode": mode.id()})),
             None => return,
@@ -383,11 +401,22 @@ pub(crate) fn pick(app: &mut PhotocraftApp, ctx: &egui::Context, command: Symmet
     }
 }
 
+/// The butterfly, Layers and Symmetry Rulers all target the newly created axis.
+/// An explicit document ruler has no owner and never inherits a folder axis.
+pub(crate) fn place_ruler(app: &mut PhotocraftApp, mode: &str, owner: Option<LayerId>, add: bool) -> Result<serde_json::Value, String> {
+    let parent = if owner.is_some() { "auto" } else { "independent" };
+    place(app, json!({"mode":mode,"owner":owner.map(|id| id.0),"parent":parent,"add":add}))
+}
+
 /// Places a chosen type (`paint.setSymmetry` params without `history`) as a New Symmetry Path state and opens it in
 /// the transform box.
 fn place(app: &mut PhotocraftApp, mut params: serde_json::Value) -> Result<serde_json::Value, String> {
     params["history"] = json!(true);
+    let select_ruler = params.get("owner").is_some();
     app.run("paint.setSymmetry", params).and_then(|v| {
+        if select_ruler {
+            app.ui.selected_path = v["path"].as_str().map(str::to_owned);
+        }
         if can_transform(app) {
             begin(app)?;
         }

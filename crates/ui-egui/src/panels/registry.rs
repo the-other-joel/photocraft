@@ -52,6 +52,9 @@ pub(crate) const TOOLBAR: &str = "toolbar";
 /// The panel that holds the document area. It never moves, floats or closes, and panels open beside it.
 pub(crate) const CANVAS: &str = "canvas";
 
+/// Beside Layers, Channels and Paths in every built-in workspace.
+pub(crate) const SYMMETRY_RULERS: &str = "symmetryRulers";
+
 /// The canvas panel's least body size.
 pub(crate) const CANVAS_MIN: [f32; 2] = [200.0, 120.0];
 
@@ -238,13 +241,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     floating("gradientEditor", || tl!("Gradient Editor").to_string(), "blend", [520.0, 440.0], |app, ui| scrolled(app, ui, crate::gradient_ui::editor::show)),
     floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body),
     floating("notes", || tl!("Notes").to_string(), "square_plus", [260.0, 300.0], |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
-    floating(
-        "symmetryRulers",
-        || tl!("Symmetry Rulers").to_string(),
-        "symmetry_vertical",
-        [320.0, 500.0],
-        |app, ui| scrolled(app, ui, super::symmetry_rulers::body),
-    ),
+    panel(SYMMETRY_RULERS, || tl!("Symmetry Rulers").to_string(), "symmetry_vertical", LEAST, |app, ui| scrolled(app, ui, super::symmetry_rulers::body)),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
@@ -363,7 +360,7 @@ pub(crate) const LEGACY_GROUPS: &[(&str, &[&str])] = &[
     ("character", &["character", "paragraph"]),
     ("navigator", &["navigator", "histogram", "info"]),
     ("history", &["history", "actions", "layerComps"]),
-    ("layers", &["layers", "channels", "paths"]),
+    ("layers", &["layers", "channels", "paths", SYMMETRY_RULERS]),
     ("brushes", &["brushes", "brushSettings"]),
 ];
 
@@ -373,10 +370,8 @@ const TIMELINE_HEIGHT: f32 = 220.0;
 /// The reference width for default places near the window's end edge.
 const REFERENCE_WIDTH: f32 = 1440.0;
 
-/// Symmetry Rulers opens beside the Layers column to keep the canvas centre free for the first ruler.
 fn float_rect(id: &str, size: [f32; 2]) -> Rect {
     let min = match id {
-        "symmetryRulers" => pos2(REFERENCE_WIDTH - 320.0 - size[0], 140.0),
         "measurementLog" => pos2(REFERENCE_WIDTH - 300.0 - size[0], 470.0),
         "notes" => pos2(REFERENCE_WIDTH - 40.0 - size[0], 300.0),
         _ => pos2(400.0, 140.0),

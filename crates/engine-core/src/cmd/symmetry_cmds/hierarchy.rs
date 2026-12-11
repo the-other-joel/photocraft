@@ -83,7 +83,10 @@ pub fn ruler_parent(doc: &Document, name: &str) -> Option<String> {
             path.pop();
             while !path.is_empty() {
                 let id = doc.layer_at(&path)?.id;
-                if let Some(p) = doc.paths.iter().find(|p| settings(p).is_some_and(|r| r.owner == Some(id) && r.scope != RulerScope::Layer)) {
+                // A replaced mirror is still a saved path. Prefer the first active mirror
+                // in this folder, keeping the link when all of its mirrors are paused.
+                let mut candidates = doc.paths.iter().filter(|p| settings(p).is_some_and(|r| r.owner == Some(id) && r.scope != RulerScope::Layer));
+                if let Some(p) = candidates.clone().find(|p| p.symmetry.as_ref().is_some_and(|s| s.active)).or_else(|| candidates.next()) {
                     return Some(p.name.clone());
                 }
                 path.pop();

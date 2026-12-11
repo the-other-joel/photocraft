@@ -65,6 +65,11 @@ at x = 300. The right guide is the reflection of the child across the folder axi
   and on-canvas handles. Support naming, locking, visibility, activation, scope
   and reparenting. Hiding guides leaves painting enabled. Allow temporary
   suspension of the parent, local ruler or all symmetry.
+- Dock Symmetry Rulers beside Layers. Bring it into view from the brush toolbar
+  and make creation available directly from Layers, even on a blank document.
+  Straight rulers default to the selected layer or folder. Offer an explicit
+  document-wide target and preserve ownership when opening older drawings.
+  See [Painting with nested rulers](brush-parity.md#painting-with-nested-rulers).
 
 ## Later work
 

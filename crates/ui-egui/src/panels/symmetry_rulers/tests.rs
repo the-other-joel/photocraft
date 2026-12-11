@@ -26,6 +26,33 @@ fn adding_a_ruler_uses_the_active_owner_and_opens_its_own_transform() {
 }
 
 #[test]
+fn first_ruler_from_layers_and_explicit_document_ruler_keep_distinct_scopes() {
+    use crate::panels::layers_panel_ui::{LayersMenuCommand, run_fired};
+
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let owner = app.session.active().unwrap().active_layer;
+    let command = LayersMenuCommand::AddHorizontalRuler.into();
+    assert!(run_fired(&mut app, &ctx, &command));
+    let local = app.ui.selected_path.clone().unwrap();
+    crate::transform_tool::commit(&mut app);
+    apply(&mut app, Action::AddDocument("vertical")).unwrap();
+    let global = app.ui.selected_path.clone().unwrap();
+    crate::transform_tool::commit(&mut app);
+    let st = app.session.active().unwrap();
+    let rule = |name: &str| {
+        let path = st.doc.paths.iter().find(|p| p.name == name).unwrap();
+        assert!(is_symmetry_of(st.symmetry.as_ref(), path));
+        settings(path)
+    };
+    assert_eq!(rule(&local).owner, owner);
+    assert_ne!(rule(&local).scope, RulerScope::Document);
+    assert_eq!(rule(&global).owner, None);
+    assert_eq!(rule(&global).scope, RulerScope::Document);
+    assert_eq!(ruler_parent(&st.doc, &global), None);
+}
+
+#[test]
 fn layer_badge_opens_the_tree_and_keyboard_lock_protects_the_selected_ruler() {
     use egui::accesskit::{Role, Toggled};
     use egui_kittest::Harness;

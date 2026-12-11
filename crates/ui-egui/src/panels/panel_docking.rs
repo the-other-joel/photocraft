@@ -21,7 +21,7 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::shell::ScreenMode;
 use serde_json::{Map, Value, json};
 
-use super::registry::{self, CANVAS, CANVAS_MIN, LEGACY_GROUPS, TOOL_PRESETS_FLOAT_WIDTH, TOOLBAR};
+use super::registry::{self, CANVAS, CANVAS_MIN, LEGACY_GROUPS, SYMMETRY_RULERS, TOOL_PRESETS_FLOAT_WIDTH, TOOLBAR};
 use crate::PhotocraftApp;
 
 /// The saved arrangement: layout, hidden panels with their return places, and the floated panels' docked places.
@@ -78,6 +78,45 @@ pub(crate) fn is_front(app: &PhotocraftApp, id: &str) -> bool {
 /// The panel that is a transient window: a fresh launch closes it, and a toggle that finds it in front closes it.
 const TRANSIENT_PANEL: &str = "brushSettings";
 
+/// The toolbar indicates a visible docked tab. A floating window can be on a disconnected display.
+pub(crate) fn rulers_in_front(app: &PhotocraftApp) -> bool {
+    is_front(app, SYMMETRY_RULERS) && !matches!(app.ui.docking.layout().place(&SYMMETRY_RULERS.to_owned()), Some(PanelPlace::Floating { .. }))
+}
+
+/// The ruler shortcut can return to Layers without closing the ruler tab or moving other groups.
+pub(crate) fn rulers_with_layers(app: &PhotocraftApp) -> bool {
+    group_members(app.ui.docking.layout(), &SYMMETRY_RULERS.to_owned()).iter().any(|id| id == "layers")
+}
+
+/// Skip floating anchors: even Layers can be in a window outside the visible desktop.
+fn ruler_anchor(layout: &Layout<String>) -> Option<String> {
+    ["layers", "channels", "paths"]
+        .into_iter()
+        .map(str::to_owned)
+        .find(|panel| matches!(layout.place(panel), Some(PanelPlace::Dock { .. } | PanelPlace::Node(_))))
+}
+
+/// Reveal the tab even when its group is minimized or its column collapsed. Opening at an
+/// explicit destination bypasses the saved position of a missing floating window.
+fn reveal_rulers(app: &mut PhotocraftApp, panel: String) -> Result<bool, String> {
+    let layout = app.ui.docking.layout();
+    let mut actions = Vec::new();
+    match layout.place(&panel) {
+        Some(PanelPlace::Floating { .. }) if app.workspaces.set.locked => {
+            return Err(tl!("Unlock the workspace to dock Symmetry Rulers.").to_owned());
+        }
+        Some(PanelPlace::Floating { .. }) | None => {
+            let (anchor, placement) =
+                ruler_anchor(layout).map_or_else(|| (CANVAS.to_owned(), DockPlacement::Edge(DockSide::End)), |anchor| (anchor, DockPlacement::tab(None)));
+            actions.push(Action::open_at(panel.clone(), anchor, placement));
+        }
+        _ => {}
+    }
+    actions.push(Action::reveal(panel));
+    apply(app, actions)?;
+    Ok(true)
+}
+
 /// Shows or hides panel `id` (an id or a label). `Some(true)` opens a hidden panel at its place, and brings a shown
 /// one to the front, expanding its minimized group; `Some(false)` closes it; `None` shows a panel that is hidden,
 /// minimized or behind another tab and closes one that is in front. A panel in a column collapsed to icons opens and
@@ -85,6 +124,9 @@ const TRANSIENT_PANEL: &str = "brushSettings";
 pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) -> Result<bool, String> {
     let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
     let owned = panel.to_owned();
+    if panel == SYMMETRY_RULERS && show.unwrap_or_else(|| !rulers_in_front(app)) {
+        return reveal_rulers(app, owned);
+    }
     // Brush Settings is a transient window (#17659): it shares the Brushes tab group, which is an icon, so a toggle
     // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout. A locked
     // workspace refuses the close: in a flyout the toggle then closes only the flyout, as for any panel of icons.
@@ -922,11 +964,37 @@ fn loaded(saved: &Value) -> Workspace {
             migrated(saved, &default)
         }
     };
+    migrate_ruler_tab(&mut workspace);
     workspace.reconcile(|panel: &String| registry::registered(panel), |panel: &String| permissions(panel), &default);
     if predates_toolbar {
         migrate_toolbar(&mut workspace, saved.get("panels"));
     }
     workspace
+}
+
+/// Workspaces from the first ruler build kept a standalone window, even when closed.
+/// Preserve a deliberate undock from the new tab (it has a docked return location),
+/// and leave the user's active tab and minimized state intact during the upgrade.
+pub(crate) fn migrate_ruler_tab(workspace: &mut Workspace) {
+    let panel = SYMMETRY_RULERS.to_owned();
+    let layout = workspace.layout();
+    if workspace.floated().iter().any(|(id, _)| id == &panel)
+        || workspace.hidden().iter().any(|(id, place)| id == &panel && place.floating.is_none())
+        || matches!(layout.place(&panel), Some(PanelPlace::Dock { .. } | PanelPlace::Node(_)))
+    {
+        return;
+    }
+    let Some(anchor) = ruler_anchor(layout) else { return };
+    let Some(group) = layout.place(&anchor).and_then(|place| layout.group(&place)) else { return };
+    let mut actions = vec![Action::open_at(panel, anchor.clone(), DockPlacement::tab(None))];
+    if let Some(active) = group.active_panel() {
+        actions.push(Action::activate(active.clone()));
+    }
+    if group.minimized {
+        actions.push(Action::set_minimized(anchor, true));
+    }
+    // A custom layout that refuses the tab keeps its placement. Explicit reveal can still recover it.
+    let _ = workspace.apply_all(actions, false, |id| permissions(id));
 }
 
 /// The first panel of the end dock's outermost column other than `skip`: the anchor a column moves before to take the

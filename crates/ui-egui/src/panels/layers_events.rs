@@ -699,6 +699,13 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, target: &MenuTarget<L
         return;
     }
     let Some(id) = layer else { return };
+    if let Some(mode) = layers_tree::add_ruler_mode(command) {
+        if let Err(error) = super::symmetry_rulers::add_for_layer(app, id, mode) {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
+        return;
+    }
     // The effects menu's Blending Options… and effect entries open Layer Style on the clicked layer, selecting it first
     // when another layer is active, as a double-click on its effect row does.
     if matches!(target.row, Some(LayerRowKey::Effects(..))) || target.on_effects_badge {

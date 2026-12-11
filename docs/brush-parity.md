@@ -96,18 +96,36 @@ tablets against Photoshop side by side.
 
 ### Painting with nested rulers
 
-1. Select a folder in Layers. In **Window > Symmetry Rulers**, add a vertical
-   ruler, position it in the center of the drawing and press Enter.
-2. Select a paint layer inside that folder. In the same panel add another vertical
-   ruler, move it to the left and press Enter. **Automatic** links it to the
+Open **Symmetry Rulers** beside **Layers**, **Channels** and **Paths**. The
+ruler button beside the brush symmetry menu brings that tab to the front.
+Press it again to return to Layers when the two tabs share a group.
+**Window > Symmetry Rulers** can also bring a hidden tab back into view.
+
+1. In Layers, right-click a folder and choose **Add Ruler > Vertical**.
+   Position the line in the center of the drawing and press Enter.
+2. Right-click a paint layer inside that folder and choose **Add Ruler > Vertical**.
+   Move this line to the left and press Enter. **Automatic** links it to the
    nearest enclosing folder with a ruler. A dashed guide appears on the right.
 3. Hover over either side with the Brush, Pencil or Eraser. The extra outlines
    show the copies. Draw a single mark away from the axes to get four marks.
    Undo removes them together. Switch to a sibling layer to use just the folder
    ruler, or move outside the folder to draw without either ruler.
 
-Click a ruler icon in Layers to open the hierarchy. Shift-click toggles a single
-attached ruler. Drag a ruler onto a parent in the tree or choose **Parent**.
+The Layers panel menu also offers **Add Ruler** for the selected row. With a
+paint tool active, choosing Vertical, Horizontal or Diagonal from the butterfly
+menu attaches a ruler to the selected layer or folder. To create a ruler that
+applies everywhere, choose **Add to > Entire document** in Symmetry Rulers.
+
+The thumbnail corner shows a ruler for a direct attachment or a mirror for
+an inherited ruler. Use the button at the right of the row to open the
+hierarchy. Shift-click that button to toggle a single attached ruler.
+Existing document-wide rulers stay unattached. To reuse two such lines, select
+the center line in Symmetry Rulers and set **Owner** to the folder. Select
+the other line, set **Owner** to the paint layer and choose **Parent > Automatic**.
+If a folder has several rulers, automatic parenting prefers its first active
+ruler. Choose a specific parent to keep that link when switching rulers.
+
+Drag a ruler onto a parent in the tree or choose **Parent**.
 **Independent** keeps other applicable mirrors but excludes their reflections
 from this ruler's input. **Ignore inherited rulers** suppresses the ancestors.
 Use **Visible** to hide the guide and **Active** to change painting.
@@ -146,10 +164,11 @@ For an explicit link send `parent: "explicit"` and the parent's name as
    just that ruler. **Symmetry Off** turns off the whole set. **Last Used Symmetry**
    brings it back. **Hide Symmetry** hides the guides while painting still mirrors.
 
-Each distinct line reflects the original stroke once. Two rulers give up to three marks,
+Each independent line reflects the original stroke once. Two independent rulers give up to three marks,
 including the original. Coincident rulers share one reflection until you separate them.
 One Undo removes the entire stroke. A `.pcraft` document keeps up to 19 rulers active
-together. Choosing a fresh preset from the symmetry menu replaces the active set.
+together. A straight preset adds to the placed straight rulers. Choosing a different
+kind of symmetry, such as Radial, replaces the active set.
 
 For automation, start with `paint.setSymmetry` and `{"mode":"vertical","history":true}`.
 Pass `"add":true` on subsequent saved presets or to `paint.symmetryFromPath` with a saved

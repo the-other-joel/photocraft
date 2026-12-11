@@ -63,14 +63,19 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let thumbs = Thumbnails::<LayerThumb<LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
     let source = PhotoThumbs::new(app, &st.doc);
     let rulers = super::symmetry_rulers::Indicators::new(&st.doc);
+    let mut ruler_buttons = egui::IdMap::default();
     let mut ruler_click = None;
     let mut panel = LayersPanel::new(tree).settings(settings).thumbnails(&thumbs, &source).filter(Bind::bound(&mut filter)).document(st.doc.id);
     if let Some(rulers) = &rulers {
         panel = panel.trailing(
             |id, _| rulers.button(&st.doc, *id),
-            |id, response| {
-                if response.clicked() {
-                    ruler_click = Some((*id, response.mods.shift));
+            |id, shown| {
+                let response = &shown.response;
+                if response.interact_rect.contains_rect(response.rect) {
+                    ruler_buttons.insert(response.id, *id);
+                }
+                if shown.clicked() {
+                    ruler_click = Some((*id, shown.mods.shift));
                 }
             },
         );
@@ -90,7 +95,16 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(id) = app.layers_rename {
         panel = panel.start_rename(id);
     }
-    let out = panel.show(ui);
+    let out = if let Some(rulers) = &rulers {
+        let key = ui.make_persistent_id("layer-ruler-badges");
+        let (out, rows) = craft::ui::runtime::inspect::record(ui, key, |ui| panel.show(ui));
+        if let Some(rows) = rows {
+            rulers.paint_badges(ui, &st.doc, &ruler_buttons, &rows);
+        }
+        out
+    } else {
+        panel.show(ui)
+    };
     // A press in the panel marks the key focus it gives the rows as a click's; the mark lasts while the rows keep the
     // focus, and goes once they lose it with the pointer at rest (Tab elsewhere, a click on another panel).
     let panel = ui.max_rect();

@@ -303,7 +303,7 @@ impl PhotoLayers {
 }
 
 /// The badge in the corner of `l`'s thumbnail: what tells a smart object, a shape or a video layer from a pixel layer.
-fn thumb_badge(l: &Layer) -> Option<ThumbBadge> {
+pub(super) fn thumb_badge(l: &Layer) -> Option<ThumbBadge> {
     match l.content {
         LayerContent::Smart(_) => Some(ThumbBadge::SmartObject),
         LayerContent::Shape(_) => Some(ThumbBadge::Shape),
@@ -857,11 +857,41 @@ fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<
     MenuRow::Submenu(tl!("Replace Adjustment").to_string().into(), rows.collect())
 }
 
+const ADD_RULER: &str = "layersPanel:addRuler:";
+
+fn add_ruler_menu(app: &PhotocraftApp) -> MenuRow<String> {
+    let enabled = super::symmetry_rulers::can_add(app);
+    let choices = super::layers_panel_ui::ruler_modes()
+        .into_iter()
+        .map(|(_, mode, label)| Entry::new(format!("{ADD_RULER}{mode}"), label.to_string()).enabled(enabled).into());
+    MenuRow::Submenu(tl!("Add Ruler").to_string().into(), choices.collect())
+}
+
+pub(super) fn add_ruler_mode(id: &str) -> Option<&'static str> {
+    let value = id.strip_prefix(ADD_RULER)?;
+    super::layers_panel_ui::ruler_modes().into_iter().find_map(|(_, mode, _)| (mode == value).then_some(mode))
+}
+
+/// Offer Add Ruler beside New Group on a single layer or folder, including a right-click on its thumbnail.
+pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<MenuRow<String>> {
+    let kind = menu_kind(tree, target);
+    let single = !target.on_selection && matches!(kind, MenuKind::Layer(_) | MenuKind::Thumbnail(_));
+    let mut rows = rows_for(app, tree, target, kind);
+    if single {
+        let at = rows.iter().position(|row| match row {
+            MenuRow::Entry(e) | MenuRow::Shortcut(e, _) => e.value().is_some_and(|id| id == "layer.new.group"),
+            _ => false,
+        });
+        rows.insert(at.map_or(0, |i| i + 1), add_ruler_menu(app));
+    }
+    rows
+}
+
 /// The row menu at `target`: the layer menu (Photoshop's order, trimmed to the kind),
 /// a mask thumbnail's menu, a layer thumbnail's, an effects row's, or the empty space's.
-pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<MenuRow<String>> {
+fn rows_for(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>, kind: MenuKind) -> Vec<MenuRow<String>> {
     let has_selection = tree.doc().selection.is_some();
-    let short_background = matches!(menu_kind(tree, target), MenuKind::Layer(id)
+    let short_background = matches!(kind, MenuKind::Layer(id)
         if crate::layer_menu_ui::short_background_menu(tree.doc().mode, tree.doc().is_background(id), target.on_selection));
     let commands = |entries: Vec<crate::layer_menu_ui::Entry>, on_set: bool, name_layer: Option<&Layer>| -> Vec<Entry<String>> {
         let mut out: Vec<Entry<String>> = Vec::new();
@@ -929,7 +959,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             out.push(Entry::new(format!("{CLIP_THUMBS}{to_layer}"), label.to_string()).checked(clip == to_layer));
         }
     };
-    let entries = match menu_kind(tree, target) {
+    let entries = match kind {
         MenuKind::Empty => {
             let mut out = Vec::new();
             thumbnail_items(&mut out);
@@ -1441,6 +1471,10 @@ mod layers_group_arrow_menu_tests;
 #[cfg(test)]
 #[path = "layers_row_menu_adjustment_entries_tests.rs"]
 mod layers_row_menu_adjustment_entries_tests;
+
+#[cfg(test)]
+#[path = "layers_symmetry_menu_tests.rs"]
+mod layers_symmetry_menu_tests;
 
 #[cfg(test)]
 #[path = "layers_indexed_lock_row_tests.rs"]

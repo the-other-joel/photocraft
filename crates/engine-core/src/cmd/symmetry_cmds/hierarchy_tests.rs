@@ -35,6 +35,20 @@ fn xs(st: &DocState, id: LayerId, x: f64) -> Vec<i32> {
 }
 
 #[test]
+fn replacing_a_folder_mirror_uses_the_active_axis_without_retargeting_manual_links() {
+    let (mut s, ink, old, child) = drawing();
+    let folder = s.active().unwrap().doc.layers.index().parent(ink).unwrap();
+    s.execute("paint.configureRuler", json!({"ruler":old,"active":false})).unwrap();
+    assert_eq!(ruler_parent(&s.active().unwrap().doc, &child).as_deref(), Some(old.as_str()));
+    let next = s.execute("paint.setSymmetry", json!({"owner":folder.0,"history":true,"mode":"vertical","center":[480,150],"add":true})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(ruler_parent(&st.doc, &child).as_deref(), next["path"].as_str());
+    assert_eq!(xs(st, ink, 150.), [150, 450, 510, 810]);
+    s.execute("paint.configureRuler", json!({"ruler":child,"parent":"explicit","parentRuler":old})).unwrap();
+    assert_eq!(ruler_parent(&s.active().unwrap().doc, &child), Some(old));
+}
+
+#[test]
 fn implicit_ancestors_survive_native_save_and_reopen() {
     let (s, _, root, child) = drawing();
     let bytes = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &Default::default()).unwrap();

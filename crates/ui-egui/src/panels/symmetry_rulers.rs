@@ -11,7 +11,7 @@ use craft::ui::pickers::Select;
 use craft::ui::runtime::env::with_env;
 use craft::ui::sections::Section;
 use craft::ui::text::TextField;
-use photocraft_doc::{Document, LayerContent, NamedPath, RulerParent, RulerScope, RulerSettings};
+use photocraft_doc::{Document, LayerContent, LayerId, NamedPath, RulerParent, RulerScope, RulerSettings};
 use photocraft_engine::symmetry_cmds::{RulerBranch, RulerOptions, RulerSuspend, can_extend_rulers, is_symmetry_of, ruler_parent};
 use serde_json::{Value, json};
 
@@ -33,6 +33,7 @@ fn settings(path: &NamedPath) -> RulerSettings {
 
 enum Action {
     Add(&'static str),
+    AddDocument(&'static str),
     Select(String),
     Transform(String),
     Configure(String, Value),
@@ -40,24 +41,43 @@ enum Action {
     Remove(String),
 }
 
-fn start_transform(app: &mut PhotocraftApp, name: String) -> Result<(), String> {
+fn select_paint_tool(app: &mut PhotocraftApp) -> Result<(), String> {
     if !symmetry_ui::supports_symmetry(app.ui.tool) {
         let ctx = app.ctx().clone();
         crate::menus::invoke(app, &ctx, "tools.select.brush", json!({}))?;
     }
+    Ok(())
+}
+
+pub(super) fn can_add(app: &PhotocraftApp) -> bool {
+    symmetry_ui::can_edit(app) && app.ui.symmetry_transform.is_none() && app.session.active().is_some_and(|st| st.symmetry.is_none() || can_extend_rulers(st))
+}
+
+/// Both Layers menus use the actual row as the owner, even if another row was active.
+pub(crate) fn add_for_layer(app: &mut PhotocraftApp, layer: LayerId, mode: &'static str) -> Result<(), String> {
+    if !can_add(app) {
+        return Err(tl!("Finish the current edit or disable the current symmetry before adding a ruler.").to_owned());
+    }
+    if app.session.active().and_then(|st| st.active_layer) != Some(layer) {
+        app.run("layer.select", json!({"layer":layer.0,"mode":"replace"}))?;
+    }
+    apply(app, Action::Add(mode))
+}
+
+fn start_transform(app: &mut PhotocraftApp, name: String) -> Result<(), String> {
+    select_paint_tool(app)?;
     app.ui.selected_path = Some(name);
     symmetry_ui::begin(app)
 }
 
 fn apply(app: &mut PhotocraftApp, action: Action) -> Result<(), String> {
     match action {
-        Action::Add(mode) => {
+        Action::Add(mode) | Action::AddDocument(mode) => {
             let st = app.session.active().ok_or_else(|| tl!("No document").to_owned())?;
-            let owner = st.active_layer.map(|id| id.0);
-            let params = json!({"mode":mode, "history":true, "add":st.symmetry.is_some(), "owner":owner, "parent":"auto"});
-            let result = app.run("paint.setSymmetry", params)?;
-            let name = result["path"].as_str().ok_or_else(|| tl!("No symmetry path was created.").to_owned())?;
-            start_transform(app, name.to_owned())?;
+            let owner = if matches!(action, Action::AddDocument(_)) { None } else { st.active_layer };
+            let add = st.symmetry.is_some();
+            select_paint_tool(app)?;
+            symmetry_ui::place_ruler(app, mode, owner, add)?;
         }
         Action::Select(name) => app.ui.selected_path = Some(name),
         Action::Transform(name) => start_transform(app, name)?,
@@ -228,7 +248,7 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut action = None;
     let doc = &st.doc;
     let can_add = st.symmetry.is_none() || can_extend_rulers(st);
-    let owner = st.active_layer.and_then(|id| doc.layer(id)).map_or(tl!("Entire document"), |l| l.name.as_str());
+    let layer = st.active_layer.and_then(|id| doc.layer(id));
     with_env(
         ui,
         |env| {
@@ -238,6 +258,25 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         },
         |ui| {
+            // This choice belongs to this panel alone. Changing layers resets the target.
+            let key = egui::Id::unique(("ruler-add-to-document", doc.id.0));
+            let saved = ui.data(|d| d.get_temp::<LayerId>(key));
+            let mut entire = layer.is_none() || saved.is_some_and(|id| Some(id) == st.active_layer);
+            if let Some(layer) = layer {
+                let targets = [Entry::new(false, layer.name.clone()), Entry::new(true, tl!("Entire document"))];
+                if let Some(next) = picker(ui, tl!("Add to"), entire, &targets) {
+                    entire = next;
+                }
+            }
+            let target = layer.filter(|_| entire).map(|l| l.id);
+            if target != saved {
+                ui.data_mut(|d| match target {
+                    Some(id) => {
+                        d.insert_temp(key, id);
+                    }
+                    None => d.remove::<LayerId>(key),
+                });
+            }
             Row::new().show(ui, |ui, _| {
                 for (mode, icon, label) in [
                     ("vertical", "symmetry_vertical", tl!("Add vertical ruler")),
@@ -245,10 +284,12 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     ("diagonal", "symmetry_diagonal", tl!("Add diagonal ruler")),
                 ] {
                     if IconButton::new(IconId::new(icon)).label(label).tooltip(label).enabled(can_add).show(ui).clicked() {
-                        action = Some(Action::Add(mode));
+                        action = Some(if entire { Action::AddDocument(mode) } else { Action::Add(mode) });
                     }
                 }
-                Text::new(crate::i18n::fmt(tl!("Add to {owner}"), &[("owner", owner)])).show(ui);
+                if layer.is_none() {
+                    Text::new(tl!("Entire document")).show(ui);
+                }
             });
             if !can_add {
                 Text::new(tl!("Disable the current symmetry before adding another ruler.")).show(ui);

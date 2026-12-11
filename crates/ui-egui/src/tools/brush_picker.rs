@@ -504,12 +504,20 @@ fn panel_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp, panel: PanelToggle) 
         PanelToggle::SymmetryRulers => ("rulers-toggle", "symmetryRulers", "window.panel.symmetryRulers"),
     };
     let mut toggled = Vec::new();
-    let props = ToggleProps { panel, shown: crate::panel_docking::is_shown(app, id), toggled: Outbox::new(&mut toggled) };
+    let shown = if panel == PanelToggle::SymmetryRulers { crate::panel_docking::rulers_in_front(app) } else { crate::panel_docking::is_shown(app, id) };
+    let props = ToggleProps { panel, shown, toggled: Outbox::new(&mut toggled) };
     let _ = MemoView::new(key, props, toggle_view).show(ui);
-    if !toggled.is_empty()
-        && let Err(e) = crate::menus::invoke(app, ui.ctx(), command, json!({}))
-    {
+    if toggled.is_empty() {
+        return;
+    }
+    let (command, params) = match panel {
+        PanelToggle::SymmetryRulers if !shown => (command, json!({"show":true})),
+        PanelToggle::SymmetryRulers if crate::panel_docking::rulers_with_layers(app) => ("window.panel.layers", json!({"show":true})),
+        _ => (command, json!({})),
+    };
+    if let Err(e) = crate::menus::invoke(app, ui.ctx(), command, params) {
         app.ui.status = e;
+        app.ui.status_error = true;
     }
 }
 

@@ -219,6 +219,7 @@ pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     let toolbar_steps = toolbar_steps(&app.ui.docking);
     let locked = app.workspaces.set.locked;
     app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(refused)?;
+    panel_docking::migrate_ruler_tab(std::sync::Arc::make_mut(&mut app.ui.docking));
     if let Some(steps) = toolbar_steps.filter(|_| app.workspaces.set.builtin.iter().any(|w| w.id == id)) {
         let action = craft::behavior::dock::Action::set_column_steps(crate::panels::registry::TOOLBAR.to_owned(), steps);
         // A workspace whose toolbar is closed or not in a column keeps its own toolbar.
@@ -295,6 +296,7 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
         Some(_) | None => {}
     }
     if command == WorkspaceCommands::Reset {
+        panel_docking::migrate_ruler_tab(std::sync::Arc::make_mut(&mut app.ui.docking));
         let current = app.workspaces.set.current.clone();
         restore_extras(app, &current);
         // The options bar is host chrome rather than a dock panel, so the workspace reset does not
