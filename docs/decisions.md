@@ -32,3 +32,9 @@ documents `ERROR_UNABLE_TO_MOVE_REPLACEMENT` as leaving the replaced file delete
 replacement under its temporary name — a failed save that loses the user's document. With a
 backup name the same failure leaves both files alone, and the one failure that does move things
 (`ERROR_UNABLE_TO_MOVE_REPLACEMENT_2`) is unwound in `atomic/meta.rs`.
+
+## 2026-12-11 — Symmetry rulers on layers and folders
+
+The [symmetry ruler design record](symmetry-rulers.md) tracks the planned hierarchy,
+owner transforms and brush preview. It also records later vector work and
+[deferred ideas](symmetry-rulers.md#deferred-ideas) for this fork.
