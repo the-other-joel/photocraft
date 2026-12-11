@@ -1,6 +1,9 @@
 # Symmetry ruler design decisions
 
-**2026-12-11 · Planned behavior for the PhotoCraft fork**
+**2026-12-11 · PhotoCraft fork**
+
+See [Painting with nested rulers](brush-parity.md#painting-with-nested-rulers)
+for setup, branch selection, automation and the reflection limit.
 
 The [existing independent rulers](brush-parity.md#painting-with-several-rulers) reflect
 the original stroke once per axis. Keep that behavior for saved independent rulers.

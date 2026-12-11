@@ -418,7 +418,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
         && !app.session.tools.brush.behind
         && pointer.kind == craft::behavior::PointerKind::Mouse
     {
-        stroke.pencil_auto_erase_chain = super::strokes::PencilAutoEraseChain::at_press(app, stroke.line);
+        stroke.pencil_auto_erase_chain = super::strokes::PencilAutoEraseChain::at_press(app, &stroke);
     }
     stroke.history_params = crate::retouch_ui::history_params_at_press(app, tool, mods.alt);
 

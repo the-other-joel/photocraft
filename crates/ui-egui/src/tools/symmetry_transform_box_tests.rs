@@ -72,6 +72,35 @@ fn moving_the_box_moves_the_axis_strokes_mirror_across_and_undo_puts_it_back() {
 }
 
 #[test]
+fn the_reflected_child_tracks_the_box_before_commit_and_reverts_on_cancel() {
+    let mut app = app();
+    let parent = app.run("paint.setSymmetry", json!({"mode":"vertical","center":[50,40],"history":true})).unwrap();
+    let child = app
+        .run(
+            "paint.setSymmetry",
+            json!({"mode":"vertical","center":[20,40],"history":true,"add":true,
+        "parent":"explicit","parentRuler":parent["path"]}),
+        )
+        .unwrap();
+    let reflected = |app: &PhotocraftApp| shown_guides(app).unwrap().find(|(_, guide)| guide.reflected).unwrap().1.axis.center.x;
+    let initial = reflected(&app);
+    app.ui.selected_path = child["path"].as_str().map(str::to_owned);
+    begin(&mut app).unwrap();
+    move_box(&mut app, 10.0);
+    assert!((reflected(&app) - (initial - 10.0)).abs() < 1e-6);
+    crate::transform_tool::cancel(&mut app);
+    assert!((reflected(&app) - initial).abs() < 1e-6);
+
+    app.ui.selected_path = parent["path"].as_str().map(str::to_owned);
+    begin(&mut app).unwrap();
+    move_box(&mut app, 5.0);
+    let preview = reflected(&app);
+    assert!((preview - (initial + 5.0)).abs() < 1e-6);
+    crate::transform_tool::commit(&mut app);
+    assert!((reflected(&app) - preview).abs() < 1e-6);
+}
+
+#[test]
 fn transform_symmetry_keeps_the_ruler_chosen_when_the_box_opened() {
     let mut app = app();
     let ctx = app.ctx().clone();

@@ -384,6 +384,9 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("paint-members", props, paint_view).show(ui);
+    if crate::symmetry_ui::supports_symmetry(tool) {
+        crate::brush_picker::rulers_toggle(ui, app);
+    }
 
     for event in sent {
         match event {

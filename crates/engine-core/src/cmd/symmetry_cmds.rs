@@ -1,6 +1,7 @@
 //! Per-document painting symmetry: straight presets, independent rulers or a sampled Bézier path.
 //! Path samples reflect across their nearest segment, including curved paths.
 
+use photocraft_doc::RulerParent;
 use photocraft_doc::{
     Document, LayerContent, LayerId, NamedPath, PathSymmetry,
     vector::{Path, Subpath},
@@ -13,10 +14,18 @@ use serde_json::{Value, json};
 
 use crate::{DocState, EngineError, Result, Session, commands::CommandSpec};
 
+mod follow;
+mod hierarchy;
+#[cfg(test)]
+mod hierarchy_tests;
 #[cfg(test)]
 mod ruler_tests;
 mod rulers;
+mod settings;
+pub use follow::{before_ruler_edit, carry_ruler_children, preview_ruler_edit};
+pub use hierarchy::{RulerBranch, RulerGuide, RulerOptions, RulerSuspend, StrokeSymmetry, resolve_stroke, ruler_guides, ruler_guides_with, ruler_parent};
 pub use rulers::{Ruler, box_path_for_ruler, can_add_ruler, can_extend_rulers};
+pub(crate) use settings::update_links;
 
 // Keep nearest-segment searches bounded for long interactive brush strokes.
 const MAX_SEGMENTS: usize = 1024;
@@ -187,6 +196,7 @@ fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
         let path =
             preset_path(&preset, [st.doc.size.width, st.doc.size.height]).ok_or_else(|| EngineError::Other("the symmetry's axes miss the canvas".into()))?;
         let name = new_path_name(&st.doc, mode);
+        let ruler = settings::creation(&st.doc, mode, p)?;
         let symmetry = PaintingSymmetry::Preset(preset, Some(name.clone()));
         let result = symmetry.inspect();
         let after = if add { rulers::with_ruler(st, Ruler { name: name.clone(), preset })? } else { symmetry };
@@ -194,12 +204,13 @@ fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
             if !add {
                 deactivate(doc);
             }
-            doc.paths.push(NamedPath { name, path, psd_raw: None, symmetry: Some(PathSymmetry { preset: Some(mode.id().to_owned()), active: true }) });
+            doc.paths.push(NamedPath { name, path, psd_raw: None, symmetry: Some(PathSymmetry { preset: Some(mode.id().to_owned()), active: true, ruler }) });
+            settings::validate(doc)?;
             Ok(())
         })?;
         Ok(result)
     } else {
-        if add {
+        if add || settings::has_settings(p) {
             return Err(EngineError::Other("adding a ruler requires history: true".into()));
         }
         let symmetry = PaintingSymmetry::Preset(preset, None);
@@ -260,7 +271,7 @@ pub fn preset_path(preset: &PresetSymmetry, canvas: [u32; 2]) -> Option<Path> {
 /// The symmetry a path drawn by [`preset_path`] stands for: its first axis gives the centre (the
 /// axis' middle; a Radial ray's start) and the turn, and Radial's and Mandala's segment count is
 /// the path's axis count. `None` for a path with no nonzero first axis or a count out of range.
-fn preset_of_path(mode: SymmetryMode, path: &Path) -> Option<PresetSymmetry> {
+pub(crate) fn preset_of_path(mode: SymmetryMode, path: &Path) -> Option<PresetSymmetry> {
     let knots = &path.subpaths.first()?.knots;
     let (a, b) = (knots.first()?.anchor, knots.last()?.anchor);
     if a == b {
@@ -680,7 +691,6 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
             } else {
                 after
             };
-            let result = after.inspect();
             // The symmetry path that is this symmetry moves with it, so the Paths panel shows where
             // the axes went. A path marked active that a tool setting replaced stays where it is.
             // When the map leaves the drawn axes off the symmetry's (a shear or uneven stretch of
@@ -698,14 +708,26 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 None => None,
             };
-            symmetry_step(s, TRANSFORM_PATH, Some(before), Some(after), |doc| {
+            let parent = target.bound_path().map(|name| before_ruler_edit(&st.doc, name)).transpose()?.flatten();
+            let from = st.history.row_id(st.history.past_len());
+            let after = s.edit(TRANSFORM_PATH, |doc, _| {
                 if let Some((i, path)) = path
                     && let Some(named) = doc.paths.get_mut(i)
                 {
                     named.path = path;
+                    named.psd_raw = None;
+                    if parent.is_some() && doc.paths.iter().any(|p| hierarchy::settings(p).is_some()) {
+                        carry_ruler_children(doc, parent)?;
+                        return Ok(active_in(doc).unwrap_or(after));
+                    }
                 }
-                Ok(())
+                Ok(after)
             })?;
+            let result = after.inspect();
+            crate::action_history::note_symmetry_step(s);
+            let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+            st.symmetry = Some(after.clone());
+            remember_step(st, from, Some(before), Some(after));
             Ok(result)
         }
         PaintingSymmetry::Rulers(_) => Err(EngineError::Other("choose a single ruler to transform".into())),
@@ -899,8 +921,7 @@ fn enable(s: &mut Session, p: &Value) -> Result<Value> {
     symmetry_step(s, SYMMETRY_PATH, before, Some(symmetry), |doc| {
         deactivate(doc);
         if let Some(named) = doc.paths.iter_mut().find(|path| saved && path.name == name) {
-            let preset = named.symmetry.take().and_then(|sym| sym.preset);
-            named.symmetry = Some(PathSymmetry { preset, active: true });
+            named.symmetry.get_or_insert(PathSymmetry { preset: None, active: false, ruler: None }).active = true;
         }
         Ok(())
     })?;
@@ -984,8 +1005,7 @@ fn restore_last_used(s: &mut Session) -> Result<Value> {
     symmetry_step(s, SYMMETRY_PATH, None, Some(symmetry), |doc| {
         deactivate(doc);
         for named in doc.paths.iter_mut().filter(|p| paths.contains(&p.name)) {
-            let preset = named.symmetry.take().and_then(|sym| sym.preset);
-            named.symmetry = Some(PathSymmetry { preset, active: true });
+            named.symmetry.get_or_insert(PathSymmetry { preset: None, active: false, ruler: None }).active = true;
         }
         Ok(())
     })?;
@@ -1016,6 +1036,11 @@ fn hide(s: &mut Session, p: &Value) -> Result<Value> {
 /// force). `"layer"` names the active layer's path, not a saved path of that name, so a rename
 /// from or to it leaves the remembered source alone.
 pub(crate) fn rename_last_used(st: &mut DocState, from: &str, to: &str) {
+    if let RulerBranch::Manual(target) = &mut st.ruler_options.branch
+        && target == from
+    {
+        *target = to.to_owned();
+    }
     if from == "layer" || to == "layer" {
         return;
     }
@@ -1058,12 +1083,14 @@ pub(crate) fn path_deleted(s: &mut Session, before: Option<(u64, PaintingSymmetr
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        settings::configure_spec(),
+        settings::options_spec(),
         CommandSpec {
             id: "paint.setSymmetry",
             label: "Set Painting Symmetry",
             menu: &[],
             shortcut: None,
-            params: r#"{"mode":"vertical|horizontal|dual|diagonal|radial|mandala","center":[x,y]?,"rotation":degrees?,"axes":segments?,"history":bool?,"add":bool?} (add: true with history: true adds a straight ruler to the active rulers, up to 19. history: true records a New Symmetry Path state and adds the path "<Type> Symmetry N" as the active symmetry path, as the symmetry menu does; without it the symmetry is a tool setting with no state and no path. With no rotation, Diagonal uses an axis through the chosen center, parallel to the canvas diagonal. For Diagonal, an explicit rotation is an offset from the fixed 45° axis, so 0 gives 45°. axes is the Segment Count: radial 2..=12 (default 5) paints that many turned copies, mandala 3..=10 (default 3) twice as many, each turn also mirrored.)"#,
+            params: r#"{"mode":"vertical|horizontal|dual|diagonal|radial|mandala","center":[x,y]?,"rotation":degrees?,"axes":segments?,"history":bool?,"add":bool?,"owner":layerId|null?,"scope":"layer|folder|document"?,"parent":"auto|independent|explicit|ignoreInherited"?,"parentRuler":name?,"locked":bool?,"visible":bool?,"followPosition":bool?,"followRotation":bool?} (Saved straight mirrors can use the attachment and parent arguments of paint.configureRuler. add: true with history: true adds a straight ruler to the active rulers, up to 19. history: true records a New Symmetry Path state and adds the path "<Type> Symmetry N" as the active symmetry path, as the symmetry menu does; without it the symmetry is a tool setting with no state and no path. With no rotation, Diagonal uses an axis through the chosen center, parallel to the canvas diagonal. For Diagonal, an explicit rotation is an offset from the fixed 45° axis, so 0 gives 45°. axes is the Segment Count: radial 2..=12 (default 5) paints that many turned copies, mandala 3..=10 (default 3) twice as many, each turn also mirrored.)"#,
             enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             run: set_preset,
             journal: true,

@@ -817,6 +817,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Window"], "Shapes", None, "window.panel.shapes"),
     (&["Window"], "Styles", None, "window.panel.styles"),
     (&["Window"], "Swatches", None, "window.panel.swatches"),
+    (&["Window"], "Symmetry Rulers", None, "window.panel.symmetryRulers"),
     (&["Window"], "Timeline", None, "window.panel.timeline"),
     (&["Window"], "Tool Presets", None, "window.panel.toolPresets"),
     (&["Window"], "---", None, "---"),

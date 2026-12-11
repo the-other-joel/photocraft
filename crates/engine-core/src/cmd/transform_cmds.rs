@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
+pub(crate) mod owned_rulers;
+pub use owned_rulers::preview_ruler;
+
 fn has_layer(s: &Session) -> std::result::Result<(), String> {
     s.active().and_then(|d| d.active_layer).map(|_| ()).ok_or_else(|| "no active layer".into())
 }
@@ -1038,11 +1041,14 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     let p = p.clone();
     // A background job when started with `Session::start` (#1015): the warp of a large layer runs
     // on a worker with progress, and can be cancelled.
-    crate::jobs::edit_job(
+    crate::jobs::edit_job_then(
         s,
         step_name,
         move |doc, _, ctx| ctx.stage(0.0, 1.0, "Transforming", |ctl| transform_doc(doc, id, &ids, &p, lone, &h, affine, interp, ctl)),
-        move |()| json!({"rect": rect, "layers": layers}),
+        move |s, ()| {
+            owned_rulers::refresh(s);
+            Ok(json!({"rect": rect, "layers": layers}))
+        },
     )
 }
 
@@ -1099,6 +1105,9 @@ fn transform_doc(
         check_layer_budget(layer_sel(l), l, h)?;
     }
     let mut taken = Vec::new();
+    if !h.is_identity() {
+        owned_rulers::transform(doc, ids, h)?;
+    }
     for &id in ids {
         let group = group_locks(doc, id);
         // Photoshop turns the Background into a normal layer before transforming it.

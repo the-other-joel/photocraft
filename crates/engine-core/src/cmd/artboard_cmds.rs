@@ -623,6 +623,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             crate::commands::translate_layer(&snapshot, l, dx, dy);
             crate::vector_cmds::translate_vectors(&snapshot, l, f64::from(dx), f64::from(dy));
+            crate::transform_cmds::owned_rulers::translate(doc, &[(id, dx, dy)])?;
         }
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if let Some(n) = name {
@@ -642,6 +643,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(fit_canvas(doc))
     })?;
     follow_shift(s, shift);
+    crate::transform_cmds::owned_rulers::refresh(s);
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
 }
 

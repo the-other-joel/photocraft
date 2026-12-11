@@ -321,6 +321,8 @@ impl EngineStroke {
 pub(crate) struct LiveStroke {
     pub(super) preview_failed: bool,
     pub(super) paint: PaintThread,
+    /// A snapshot for cursor feedback while the renderers are on the paint thread.
+    pub(crate) symmetry: Option<photocraft_engine::symmetry_cmds::StrokeSymmetry>,
     /// The jitter seed the commit must reuse (`EngineStroke::seed`).
     pub(super) seed: Option<u64>,
     auto_erase_background: Option<bool>,
@@ -342,10 +344,13 @@ pub(crate) struct PencilAutoEraseChain {
 }
 
 impl PencilAutoEraseChain {
-    pub(super) fn at_press(app: &PhotocraftApp, connecting: bool) -> Option<Self> {
-        let st = app.session.active().filter(|st| st.symmetry.is_none())?;
+    pub(super) fn at_press(app: &PhotocraftApp, stroke: &PaintStroke) -> Option<Self> {
+        let st = app.session.active()?;
+        if super::symmetry_tips::at_press(app, st, stroke.start).is_some() {
+            return None;
+        }
         let target = (st.doc.id, st.active_layer, paint_target(app));
-        let background = app.pencil_auto_erase_chain.as_ref().filter(|chain| connecting && chain.target == target).and_then(|chain| chain.background);
+        let background = app.pencil_auto_erase_chain.as_ref().filter(|chain| stroke.line && chain.target == target).and_then(|chain| chain.background);
         Some(Self { target, background })
     }
 }
@@ -556,6 +561,10 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
     Some(LiveStroke {
         seed: stroke.seed(),
         auto_erase_background: stroke.auto_erase_background(),
+        symmetry: match &stroke {
+            EngineStroke::Brush(brush) => brush.symmetry().cloned(),
+            _ => None,
+        },
         paint: PaintThread::start(stroke),
         doc: st.doc.id,
         revision: st.revision,

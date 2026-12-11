@@ -1,6 +1,7 @@
 use super::selection::{reselect, same_named_targets, selected, top_level};
 use super::structure::{check_group_depth, relink_copies};
 use super::{Document, EngineError, Layer, LayerContent, LayerId, Locks, Result, Session, Value, bad, int_i32, json};
+use crate::transform_cmds::owned_rulers;
 
 /// A Layers-panel drag of the selected layer records its drop target by name (and which of
 /// several same-named layers it is), as [`recorded_selection`] does: the id means nothing in the
@@ -121,7 +122,7 @@ pub(crate) fn move_layers_wrapped(doc: &mut Document, before: &Document, moves: 
         crate::commands::translate_layer_wrapped(before, l, dx, dy, wrap);
         crate::vector_cmds::translate_vectors_wrapped(before, l, dx as f64, dy as f64, wrap);
     }
-    Ok(())
+    owned_rulers::translate(doc, moves)
 }
 
 /// Does a move aimed at the layer mask (`"target":"mask"`) move `l`'s mask alone? Only an
@@ -217,6 +218,7 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(nested)
     })?;
     crate::artboard_cmds::follow_shift(s, shift);
+    owned_rulers::refresh(s);
     if nested.is_empty() {
         return Ok(Value::Null);
     }
@@ -385,6 +387,7 @@ pub fn moved_target(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, mask_targ
 /// is a straight move. `dx` and `dy` stay raw: only [`wrap_surface`] folds them into the tile.
 pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, mask_target: bool, wrap: Option<photocraft_geom::Rect>) -> Result<Document> {
     let mut out = doc.clone();
+    let mut moved = Vec::new();
     for &id in ids {
         let locks = move_locks(doc, id);
         let l = out.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -398,7 +401,11 @@ pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, mask_ta
             continue;
         }
         shift_shown(doc, l, dx, dy, wrap);
+        if !doc.paths.is_empty() {
+            moved.push((id, dx, dy));
+        }
     }
+    owned_rulers::translate(&mut out, &moved)?;
     Ok(out)
 }
 
@@ -463,7 +470,7 @@ fn targets_only_wrap(doc: &Document, roots: &[LayerId], mask_target: bool) -> bo
     if ids.is_empty() && alone.is_empty() {
         return false;
     }
-    ids.iter().all(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0)))
+    !owned_rulers::translates_any(doc, &ids) && ids.iter().all(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0)))
 }
 
 /// Does the selection a move of `roots` carries wrap under View › Pattern Preview? Only when a
@@ -1017,6 +1024,7 @@ pub fn move_to(s: &mut Session, p: &Value) -> Result<Value> {
         };
         Ok((moved_ids.len(), copies))
     })?;
+    owned_rulers::refresh(s);
     if copy {
         let ids: Vec<u64> = copies.iter().map(|id| id.0).collect();
         if batch.is_some() {

@@ -155,6 +155,9 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// ([`families_key`](crate::type_tool::families_key)). Every other panel shows only what every version holds.
 pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     match id {
+        "symmetryRulers" => {
+            version(app, (ruler_options(app), crate::symmetry_ui::can_edit(app), crate::symmetry_ui::in_box(app), app.ui.symmetry_transform.is_some()))
+        }
         "navigator" => version(app, (view(app), adjustment_preview(app))),
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
@@ -305,6 +308,20 @@ fn view(app: &PhotocraftApp) -> Option<[u64; 5]> {
         .map(|view| [view.zoom.to_bits(), view.center.x.to_bits(), view.center.y.to_bits(), view.rotation.to_bits(), u64::from(view.flip_x)])
 }
 
+/// Changing the branch or suspending mirrors is a tool setting, so it does not
+/// advance the document revision. Refresh the stationary tip and the panel together.
+fn ruler_options(app: &PhotocraftApp) -> impl Hash + '_ {
+    use photocraft_engine::symmetry_cmds::RulerBranch;
+    app.session.active().map(|st| {
+        let branch = &st.ruler_options.branch;
+        let selected = match branch {
+            RulerBranch::Manual(name) => Some(name),
+            _ => None,
+        };
+        (std::mem::discriminant(branch), selected, st.ruler_options.suspend as u8, st.symmetry_hidden)
+    })
+}
+
 /// The document area's props: the app it reads, which [`canvas`] stands for.
 #[derive(MemoProps)]
 struct CanvasSlot<'a> {
@@ -397,6 +414,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
             sessions,
             editing,
             previews,
+            ruler_options(app),
             (app.hover_layer, app.dialog_open(), app.jobs.focus, opening, crate::jobs_ui::batch_preview_key(app), display, gpu, app.redraw_landed),
         ),
     )

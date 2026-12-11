@@ -104,6 +104,11 @@ pub(crate) fn supports_symmetry(tool: Tool) -> bool {
 /// Whether symmetry owns this path's visibility, including while its guides are hidden.
 pub(crate) fn has_ruler_guide(app: &PhotocraftApp, path: &photocraft_doc::NamedPath) -> bool {
     let Some(st) = app.session.active() else { return false };
+    // The ruler panel shares the Paths selection. It may still point to an
+    // inactive or out-of-scope ruler, which must not leak a second raw path.
+    if path.symmetry.as_ref().is_some_and(|s| s.ruler.is_some()) {
+        return supports_symmetry(app.ui.tool) || layer_preview::active(app);
+    }
     supports_symmetry(app.ui.tool)
         && st.symmetry.as_ref().is_some_and(|sym| sym.bound_path().is_some())
         && photocraft_engine::symmetry_cmds::is_symmetry_of(st.symmetry.as_ref(), path)
@@ -116,17 +121,34 @@ pub(crate) fn selected_ruler(app: &PhotocraftApp) -> Option<&str> {
     rulers.iter().any(|r| r.name == selected).then_some(selected)
 }
 
-/// Whether Transform Symmetry can open: a painting tool with a symmetry (straight or a path) and nothing else editing.
-pub fn can_transform(app: &PhotocraftApp) -> bool {
-    supports_symmetry(app.ui.tool)
-        && !crate::canvas::tools::in_gesture(app)
-        && app.session.active().is_some_and(|st| st.symmetry.is_some())
+/// The Rulers panel can switch to a brush, but must not interrupt an in-progress canvas edit.
+pub(crate) fn can_edit(app: &PhotocraftApp) -> bool {
+    !crate::canvas::tools::in_gesture(app)
         && app.ui.transform.is_none()
         && app.ui.text_edit.is_none()
         && !app.dialog_open()
         && app.distort.puppet.is_none()
         && app.distort.perspective.is_none()
         && crate::jobs_ui::job_in_view(app).is_none()
+}
+
+/// The Paths menu may target a different ruler from the current selection.
+pub(crate) fn can_transform_path(app: &PhotocraftApp, target: Option<&str>) -> bool {
+    supports_symmetry(app.ui.tool)
+        && can_edit(app)
+        && app.session.active().is_some_and(|st| {
+            st.symmetry.is_some()
+                && !target
+                    .and_then(|name| st.doc.paths.iter().find(|p| p.name == name))
+                    .and_then(|p| p.symmetry.as_ref()?.ruler.as_ref())
+                    .is_some_and(|r| r.locked)
+        })
+}
+
+/// Transform Symmetry edits the selected ruler or the first active one.
+pub fn can_transform(app: &PhotocraftApp) -> bool {
+    let target = selected_ruler(app).or_else(|| app.session.active()?.symmetry.as_ref()?.bound_path());
+    can_transform_path(app, target)
 }
 
 /// The reference application's alert on the first stroke of a tool that paints without symmetry (#17385).
@@ -196,7 +218,21 @@ pub fn commit(app: &mut PhotocraftApp) {
         && !outdated(app, &t)
         && let Some(p) = from_framework(t.session.preview())
     {
-        let _ = app.run("paint.setSymmetry", params(p));
+        if let Some(name) = app.session.active().and_then(|st| st.symmetry.as_ref()?.bound_path()) {
+            // A saved axis must move in place so its layer, links and undo step stay with it.
+            use photocraft_geom::Affine;
+            let before = t.session.original();
+            if before == t.session.preview() {
+                return;
+            }
+            let map = Affine::translate(-before.center.x, -before.center.y)
+                .then(&Affine::rotate((p.rotation - before.rotation).to_radians()))
+                .then(&Affine::translate(p.center[0], p.center[1]));
+            let params = json!({"ruler": name, "matrix": map.m});
+            let _ = app.run("paint.transformSymmetry", params);
+        } else {
+            let _ = app.run("paint.setSymmetry", params(p));
+        }
     }
 }
 
@@ -398,9 +434,11 @@ pub(crate) fn run_segments(app: &mut PhotocraftApp, _ctx: &egui::Context, result
     crate::dialogs::alerts::report(app, outcome);
 }
 
+mod layer_preview;
+
 /// The guides and, in a session, the handles, inside the canvas body at `at`. A session whose window lost focus is
 /// dropped; a second pass in the frame repeats that and applies only its own input.
-pub fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) {
+pub fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect, view: &craft::behavior::CanvasView) {
     if !ui.ctx().input(|i| i.focused) {
         cancel(app);
     }
@@ -429,26 +467,59 @@ pub fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rec
             cancel(app);
         }
     } else if let Some(guides) = shown_guides(app) {
-        for (name, symmetry) in guides {
+        let mut reflections = Vec::new();
+        for (name, guide) in guides {
+            if guide.reflected {
+                // Clip to the visible region before generating screen-space dashes, even at high zoom.
+                use craft::behavior::geometry::geom::clip_segment;
+                use craft::behavior::kurbo::{Line, Shape as _};
+                for line in guide.axis.segments(page) {
+                    if let Some((a, b)) = clip_segment(line.p0, line.p1, view.visible()) {
+                        reflections.push(Line::new(a, b).to_path(0.0));
+                    }
+                }
+                continue;
+            }
             let label = name.map_or_else(|| words.group.clone(), |name| format!("{} – {name}", words.group.as_str()).into());
-            SymmetryOverlay::new(label, &symmetry, page).show_at(ui, at);
+            SymmetryOverlay::new(label, &guide.axis, page).show_at(ui, at);
+        }
+        if !reflections.is_empty() {
+            craft::ui::canvas_controls::SelectionOutline::dashed(tl!("Reflected ruler guides"), &reflections).show_at(ui, at);
         }
     }
 }
 
+pub(crate) struct ShownGuide {
+    axis: Symmetry,
+    reflected: bool,
+}
+
 /// The box draws its own moving guide. Keep the other rulers visible unless Hide Symmetry is on.
-pub(crate) fn shown_guides(app: &PhotocraftApp) -> Option<impl Iterator<Item = (Option<&str>, Symmetry)>> {
-    if !supports_symmetry(app.ui.tool) || axis_hidden(app) {
+pub(crate) fn shown_guides(app: &PhotocraftApp) -> Option<impl Iterator<Item = (Option<String>, ShownGuide)>> {
+    if !(supports_symmetry(app.ui.tool) || layer_preview::active(app)) || axis_hidden(app) {
         return None;
     }
-    let (single, rulers) = match app.session.active()?.symmetry.as_ref()? {
-        PaintingSymmetry::Rulers(rulers) => (None, rulers.as_slice()),
-        PaintingSymmetry::Preset(p, _) if !in_box(app) => (Some((None, to_framework(*p)?)), &[][..]),
-        _ => return None,
-    };
+    let st = app.session.active()?;
     let editing = app.ui.transform.as_ref().and_then(|t| t.path.as_ref()).and_then(|p| p.get("ruler")).and_then(serde_json::Value::as_str);
-    let others = rulers.iter().filter(move |r| Some(r.name.as_str()) != editing).filter_map(|r| to_framework(r.preset).map(|s| (Some(r.name.as_str()), s)));
-    Some(single.into_iter().chain(others))
+    let guides = match st.symmetry.as_ref()? {
+        PaintingSymmetry::Path(_) => return None,
+        PaintingSymmetry::Preset(_, _) if in_box(app) => return None,
+        PaintingSymmetry::Preset(p, name) if name.is_none() || matches!(p.mode, SymmetryMode::Dual | SymmetryMode::Mandala | SymmetryMode::Radial) => {
+            vec![(None, ShownGuide { axis: to_framework(*p)?, reflected: false })]
+        }
+        _ => {
+            let moving = editing
+                .zip(app.ui.transform.as_ref())
+                .and_then(|(name, t)| photocraft_engine::symmetry_cmds::preview_ruler_edit(st, name, t.rect_array(), t.quad_array()));
+            moving
+                .unwrap_or_else(|| layer_preview::guides(app, st))
+                .into_iter()
+                .filter(|r| r.reflected || Some(r.name.as_str()) != editing)
+                .filter_map(|r| Some((Some(r.name), ShownGuide { axis: to_framework(r.preset)?, reflected: r.reflected })))
+                .collect()
+        }
+    };
+    Some(guides.into_iter())
 }
 
 /// The canvas tool over a session taken out of the app for the pass, while it belongs to the active document. The

@@ -5,7 +5,7 @@ use super::{
 };
 
 // Keep the live brush within the maximum pass count already used by a ten-axis mandala.
-const MAX_RULERS: usize = 19;
+pub(super) const MAX_RULERS: usize = 19;
 
 /// One whole-line reflection, identified by the same name as its row in Paths.
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
@@ -14,11 +14,11 @@ pub struct Ruler {
     pub preset: PresetSymmetry,
 }
 
-fn straight(mode: SymmetryMode) -> bool {
+pub(super) fn straight(mode: SymmetryMode) -> bool {
     matches!(mode, SymmetryMode::Vertical | SymmetryMode::Horizontal | SymmetryMode::Diagonal)
 }
 
-fn saved(named: &NamedPath) -> Option<Ruler> {
+pub(super) fn saved(named: &NamedPath) -> Option<Ruler> {
     let mode = SymmetryMode::from_id(named.symmetry.as_ref()?.preset.as_deref()?)?;
     if !straight(mode) || matches!(named.name.as_str(), "work" | "layer") {
         return None;

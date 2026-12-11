@@ -433,6 +433,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             }
             app.tip_cell = None;
             let response = tools::run(app, ui, host, &input, body_shown);
+            if primary && app.session.active_index() == Some(idx) {
+                super::symmetry_tips::show(ui, app, &space.view, response.cursor.as_ref());
+            }
             crate::tools::brush_feedback::show_tip_cell(ui, app, body.rect, response.cursor.as_ref());
             hosted = Some(response);
         }
@@ -699,7 +702,9 @@ fn canvas_controls(
     crate::shape_controls::show(app, ui);
     let live = crate::gradient_ui::live_overlay::show(app, ui, rect);
     crate::slice_ui::canvas_controls(ui, app, rect);
-    crate::symmetry_ui::canvas_controls(ui, app, rect);
+    if app.session.active_index() == Some(host.idx) {
+        crate::symmetry_ui::canvas_controls(ui, app, rect, &space.view);
+    }
     if primary && app.session.active_index() == Some(host.idx) {
         crate::perspective_crop_ui::body(app, ui, rect);
     }

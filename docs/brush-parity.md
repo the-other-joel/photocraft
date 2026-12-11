@@ -91,7 +91,49 @@ tablets against Photoshop side by side.
 | Vertical, Horizontal, Dual axis, Diagonal | done |
 | From a path (Make Symmetry Path) | done |
 | Independent straight rulers in the Paths panel | available with Brush, Pencil and Eraser |
+| Layer and folder mirrors in Symmetry Rulers | hierarchical raster painting with Brush, Pencil and Eraser |
 | Wavy, Circle, Spiral, Parallel Lines, Radial, Mandala | missing (#2659 was closed after the existing symmetry control became available in every theme, #2704) |
+
+### Painting with nested rulers
+
+1. Select a folder in Layers. In **Window > Symmetry Rulers**, add a vertical
+   ruler, position it in the center of the drawing and press Enter.
+2. Select a paint layer inside that folder. In the same panel add another vertical
+   ruler, move it to the left and press Enter. **Automatic** links it to the
+   nearest enclosing folder with a ruler. A dashed guide appears on the right.
+3. Hover over either side with the Brush, Pencil or Eraser. The extra outlines
+   show the copies. Draw a single mark away from the axes to get four marks.
+   Undo removes them together. Switch to a sibling layer to use just the folder
+   ruler, or move outside the folder to draw without either ruler.
+
+Click a ruler icon in Layers to open the hierarchy. Shift-click toggles a single
+attached ruler. Drag a ruler onto a parent in the tree or choose **Parent**.
+**Independent** keeps other applicable mirrors but excludes their reflections
+from this ruler's input. **Ignore inherited rulers** suppresses the ancestors.
+Use **Visible** to hide the guide and **Active** to change painting.
+
+**Nearest branch** picks the closest child or reflected child at pen-down and
+keeps it until release. Choose a specific ruler for just its branch, or **All
+branches** for sibling details. **Suspend** can pause parent, local or all
+reflections without editing the document. These choices reset when reopening.
+
+Moving or transforming a whole layer or folder carries its rulers, including
+those on its descendants. A selection-only edit leaves the guides in place.
+Moving a ruler itself changes future strokes. Use **Follow parent position**
+and **Follow parent rotation** to control whether child guides move with it.
+Normal masks can hide any copy. Save as `.pcraft` to retain the hierarchy.
+
+Up to 19 rulers can be active. Each stroke supports 19 distinct reflected
+passes in addition to the original. Four nested mirrors can produce 16 marks.
+If a setup exceeds the limit, choose a shorter branch or disable some rulers.
+The stroke is rejected before painting a partial result.
+
+Automation can pass `owner` (a layer ID) with `history: true` to
+`paint.setSymmetry`. Use `add: true` for additional rulers. Read saved settings
+and the resolved parent via `path.list`. Use `paint.configureRuler` with
+`ruler` (the saved path name) to change ownership, scope, activation or links.
+For an explicit link send `parent: "explicit"` and the parent's name as
+`parentRuler`. Use `paint.rulerOptions` for temporary branch and suspension choices.
 
 ### Painting with several rulers
 

@@ -693,7 +693,18 @@ impl Loader<'_> {
         }
         let mut paths = Vec::with_capacity(m.paths.len());
         for p in &m.paths {
-            paths.push(NamedPath { name: p.name.clone(), path: p.path.clone(), psd_raw: self.opt_blob(&p.psd_raw)?, symmetry: p.symmetry.clone() });
+            let mut symmetry = p.symmetry.clone();
+            if let Some(rule) = symmetry.as_mut().and_then(|s| s.ruler.as_mut())
+                && let Some(id) = rule.owner
+            {
+                // Layer IDs can change when opening another copy of the same document.
+                rule.owner = self.id_map.get(&id.0).copied();
+                if rule.owner.is_none() {
+                    // A removed owner's ruler must stay dormant until it is reassigned.
+                    rule.scope = photocraft_doc::RulerScope::Layer;
+                }
+            }
+            paths.push(NamedPath { name: p.name.clone(), path: p.path.clone(), psd_raw: self.opt_blob(&p.psd_raw)?, symmetry });
         }
         let mut patterns = Vec::with_capacity(m.patterns.len());
         for p in &m.patterns {

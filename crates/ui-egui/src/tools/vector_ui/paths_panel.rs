@@ -169,11 +169,11 @@ pub(crate) fn symmetry_entries(app: &PhotocraftApp, key: &PathRef) -> Vec<MenuRo
         vec![Entry::separator().into(), Entry::new(MAKE_SYMMETRY_PATH.to_owned(), tl!("Make Symmetry Path").to_string()).enabled(named && !active).into()];
     if let PathRef::Saved(i) = key {
         if active {
-            let can_transform = crate::symmetry_ui::can_transform(app);
             if can_extend_rulers(st) {
-                rows.push(Entry::new(NEW_RULER.to_owned(), tl!("Add New Ruler").to_string()).enabled(can_transform).into());
+                rows.push(Entry::new(NEW_RULER.to_owned(), tl!("Add New Ruler").to_string()).enabled(crate::symmetry_ui::can_transform_path(app, None)).into());
             }
             if multiple {
+                let can_transform = crate::symmetry_ui::can_transform_path(app, st.doc.paths.get(*i).map(|p| p.name.as_str()));
                 rows.push(Entry::new(TRANSFORM_RULER.to_owned(), tl!("Transform This Ruler").to_string()).enabled(can_transform).into());
             }
         } else if st.doc.paths.get(*i).is_some_and(|p| can_add_ruler(st, p)) {
@@ -297,7 +297,9 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                 ADD_SYMMETRY_PATH => {
                     run(app, MAKE_SYMMETRY_PATH, json!({"name": name, "add": true}));
                 }
-                NEW_RULER | TRANSFORM_RULER if is_active_symmetry(st, &key) && crate::symmetry_ui::can_transform(app) => {
+                NEW_RULER | TRANSFORM_RULER
+                    if is_active_symmetry(st, &key) && crate::symmetry_ui::can_transform_path(app, (command == TRANSFORM_RULER).then_some(&name)) =>
+                {
                     let target = if command == NEW_RULER {
                         let Some(result) = run(app, NEW_RULER, json!({"mode": "vertical", "history": true, "add": true})) else { return };
                         let Some(path) = result["path"].as_str() else { return };

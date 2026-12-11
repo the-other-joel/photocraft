@@ -23,6 +23,7 @@ use crate::brush_defs::{sampled_brush, validate_brush};
 use crate::cmd::has_paintable;
 use crate::commands::{CommandSpec, is_mask_target, paint_surface};
 use crate::preset_store::forget_deleted_preset;
+use crate::symmetry_cmds::{StrokeSymmetry, resolve_stroke};
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -289,7 +290,6 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let bg_inks = s.tools.picked_role_cmyk(1);
     let bg = crate::color_cmds::swatch_in_doc(s, raw_bg);
     let fg = brush.color;
-    let symmetry = s.active().and_then(|st| st.symmetry.clone());
     let (id, brush, zoom) = stroke_target(s, p, brush)?;
     let cmyk = doc_cmyk_space(s);
     let mut auto_erase_background = None;
@@ -297,6 +297,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     // instead of rendering the whole stroke again (the hitch at pen-up).
     let live = s.live_commit.take().filter(|l| l.matches(s, cmd, p, &pts));
     let from_live = live.is_some();
+    let symmetry = if from_live { None } else { stroke_symmetry(s, id, &pts)? };
     let is_bitmap_pixels = s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap)
         && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
     let bitmap_fg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, fg));
@@ -832,7 +833,7 @@ pub struct LiveStroke {
     pub auto_erase_background: Option<bool>,
     cmd: String,
     renderer: StrokeRenderer,
-    symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    symmetry: Option<StrokeSymmetry>,
     mirrors: Vec<StrokeRenderer>,
     mirror_distinct: Vec<bool>,
     /// What the symmetric preview drew last, once a mirror differs from the stroke, and how many
@@ -857,7 +858,19 @@ pub struct LiveStroke {
 
 pub use photocraft_engine_core::LiveCommit;
 
+// The layer that receives the paint may differ from the selected layer. Resolve
+// only at pen-down so a later point cannot switch to a different ruler branch.
+fn stroke_symmetry(s: &Session, layer: Option<photocraft_doc::LayerId>, pts: &[StrokePoint]) -> Result<Option<StrokeSymmetry>> {
+    let Some(first) = pts.first() else { return Ok(None) };
+    resolve_stroke(s.active().ok_or(EngineError::NoDocument)?, layer, [first.x, first.y])
+}
+
 impl LiveStroke {
+    /// The same frozen reflections used by the evolving stroke and its cursor outlines.
+    pub fn symmetry(&self) -> Option<&StrokeSymmetry> {
+        self.symmetry.as_ref()
+    }
+
     /// Start from `paint.stroke` params; their `points` are rendered.
     pub fn begin(s: &Session, p: &Value) -> Result<Self> {
         Self::begin_with(s, "paint.stroke", p)
@@ -914,7 +927,7 @@ impl LiveStroke {
         } else {
             None
         };
-        let symmetry = s.active().and_then(|st| st.symmetry.clone());
+        let symmetry = stroke_symmetry(s, layer, &pts)?;
         let renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip);
         let renderer = if symmetry.is_some() { renderer.with_geometric_sampled_anchor() } else { renderer };
         let mirrors: Vec<_> = (0..symmetry.as_ref().map_or(0, |s| s.mirror_count()))

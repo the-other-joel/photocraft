@@ -1,0 +1,228 @@
+//! Undoable saved ruler settings and temporary per-document branch choices.
+use super::{
+    CommandSpec, Document, EngineError, LayerId, Result, RulerBranch, RulerParent, RulerSuspend, Session, SymmetryMode, Value, active_in, hierarchy::settings,
+    json, ruler_parent, rulers,
+};
+use photocraft_doc::{RulerScope, RulerSettings};
+use std::collections::HashSet;
+
+pub(super) fn configure_spec() -> CommandSpec {
+    CommandSpec {
+        id: "paint.configureRuler",
+        label: "Edit Symmetry Ruler",
+        menu: &[],
+        shortcut: None,
+        params: r#"{"ruler":name,"owner":layerId|null?,"scope":"layer|folder|document"?,"parent":"auto|independent|explicit|ignoreInherited"?,"parentRuler":name?,"locked":bool?,"visible":bool?,"followPosition":bool?,"followRotation":bool?,"active":bool?,"rename":name?} Update a saved straight ruler in one undo step."#,
+        enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
+        run: configure,
+        journal: true,
+    }
+}
+
+pub(super) fn options_spec() -> CommandSpec {
+    CommandSpec {
+        id: "paint.rulerOptions",
+        label: "Choose Symmetry Branch",
+        menu: &[],
+        shortcut: None,
+        params: r#"{"branch":"nearest|manual|all"?,"ruler":name?,"suspend":"none|parents|local|all"?} Temporary choices for this document. A manual branch needs a saved ruler name."#,
+        enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
+        run: options,
+        journal: true,
+    }
+}
+
+fn bad(msg: &str) -> EngineError {
+    EngineError::Other(msg.to_owned())
+}
+
+fn name<'a>(p: &'a Value, key: &str) -> Result<&'a str> {
+    p.get(key).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad(&format!("{key} must be a ruler name")))
+}
+
+fn flag(p: &Value, key: &str, default: bool) -> Result<bool> {
+    match p.get(key) {
+        None => Ok(default),
+        Some(v) => v.as_bool().ok_or_else(|| bad(&format!("{key} must be true or false"))),
+    }
+}
+
+fn options(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    let mut opts = st.ruler_options.clone();
+    if let Some(branch) = p.get("branch") {
+        opts.branch = match branch.as_str() {
+            Some("nearest") => RulerBranch::Nearest,
+            Some("all") => RulerBranch::All,
+            Some("manual") => {
+                let target = name(p, "ruler")?;
+                if !st.doc.paths.iter().any(|path| path.name == target && rulers::saved(path).is_some()) {
+                    return Err(bad("Select a saved straight ruler"));
+                }
+                RulerBranch::Manual(target.to_owned())
+            }
+            _ => return Err(bad("Choose nearest, all or manual")),
+        };
+    }
+    if let Some(suspend) = p.get("suspend") {
+        opts.suspend = match suspend.as_str() {
+            Some("none") => RulerSuspend::None,
+            Some("parents") => RulerSuspend::Parents,
+            Some("local") => RulerSuspend::Local,
+            Some("all") => RulerSuspend::All,
+            _ => return Err(bad("Choose none, parents, local or all")),
+        };
+    }
+    let (branch, ruler) = match &opts.branch {
+        RulerBranch::Nearest => ("nearest", None),
+        RulerBranch::Manual(name) => ("manual", Some(name)),
+        RulerBranch::All => ("all", None),
+    };
+    let suspend = match opts.suspend {
+        RulerSuspend::None => "none",
+        RulerSuspend::Parents => "parents",
+        RulerSuspend::Local => "local",
+        RulerSuspend::All => "all",
+    };
+    let result = json!({"branch":branch,"ruler":ruler,"suspend":suspend});
+    st.ruler_options = opts;
+    Ok(result)
+}
+
+pub(super) fn has_settings(p: &Value) -> bool {
+    ["owner", "scope", "parent", "parentRuler", "visible", "locked", "followPosition", "followRotation"].iter().any(|k| p.get(k).is_some())
+}
+
+pub(super) fn creation(doc: &Document, mode: SymmetryMode, p: &Value) -> Result<Option<RulerSettings>> {
+    if !has_settings(p) {
+        return Ok(None);
+    }
+    if !rulers::straight(mode) {
+        return Err(bad("A ruler must be a straight mirror"));
+    }
+    parse(doc, p, RulerSettings::default()).map(Some)
+}
+
+fn parse(doc: &Document, p: &Value, mut r: RulerSettings) -> Result<RulerSettings> {
+    if let Some(owner) = p.get("owner") {
+        r.owner = if owner.is_null() { None } else { Some(LayerId(owner.as_u64().ok_or_else(|| bad("Choose a layer or folder"))?)) };
+        r.scope = match r.owner {
+            None => RulerScope::Document,
+            Some(id) if doc.layer(id).is_some_and(|l| l.children().is_some()) => RulerScope::Folder,
+            _ => RulerScope::Layer,
+        };
+    }
+    if let Some(scope) = p.get("scope") {
+        r.scope = match scope.as_str() {
+            Some("document") => RulerScope::Document,
+            Some("layer") => RulerScope::Layer,
+            Some("folder") => RulerScope::Folder,
+            _ => return Err(bad("Choose layer, folder or document scope")),
+        };
+    }
+    let owner = r.owner.and_then(|id| doc.layer(id));
+    if owner.is_none() && (r.owner.is_some() || r.scope != RulerScope::Document) {
+        return Err(bad("Choose an existing owner for this ruler"));
+    }
+    if r.scope == RulerScope::Folder && owner.and_then(|l| l.children()).is_none() {
+        return Err(bad("Folder scope requires a folder owner"));
+    }
+    if let Some(parent) = p.get("parent") {
+        r.parent = match parent.as_str() {
+            Some("auto") => RulerParent::Auto,
+            Some("independent") => RulerParent::Independent,
+            Some("ignoreInherited") => RulerParent::IgnoreInherited,
+            Some("explicit") => {
+                let parent = name(p, "parentRuler")?;
+                if !doc.paths.iter().any(|path| path.name == parent && rulers::saved(path).is_some()) {
+                    return Err(bad("Choose an existing straight parent ruler"));
+                }
+                RulerParent::Explicit(parent.to_owned())
+            }
+            _ => return Err(bad("Choose auto, independent, ignoreInherited or explicit parenting")),
+        };
+    } else if p.get("parentRuler").is_some() {
+        return Err(bad("Set parent to explicit to choose a parent ruler"));
+    }
+    r.visible = flag(p, "visible", r.visible)?;
+    r.locked = flag(p, "locked", r.locked)?;
+    r.follow_position = flag(p, "followPosition", r.follow_position)?;
+    r.follow_rotation = flag(p, "followRotation", r.follow_rotation)?;
+    Ok(r)
+}
+
+pub(super) fn validate(doc: &Document) -> Result<()> {
+    let mut checked = HashSet::new();
+    for path in doc.paths.iter().filter(|p| settings(p).is_some()) {
+        let mut seen = HashSet::new();
+        let mut current = path.name.clone();
+        while !checked.contains(&current) {
+            if !seen.insert(current.clone()) {
+                return Err(bad("A ruler cannot be its own ancestor"));
+            }
+            let Some(parent) = ruler_parent(doc, &current) else { break };
+            current = parent;
+        }
+        checked.extend(seen);
+    }
+    Ok(())
+}
+
+pub(crate) fn update_links(doc: &mut Document, from: &str, to: Option<&str>) {
+    for rule in doc.paths.iter_mut().filter_map(|p| p.symmetry.as_mut()?.ruler.as_mut()) {
+        if matches!(&rule.parent, RulerParent::Explicit(name) if name == from) {
+            rule.parent = to.map_or(RulerParent::Independent, |s| RulerParent::Explicit(s.to_owned()));
+        }
+    }
+}
+
+fn configure(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let target = name(p, "ruler")?;
+    let index =
+        st.doc.paths.iter().position(|path| path.name == target && rulers::saved(path).is_some()).ok_or_else(|| bad("Choose a saved straight ruler"))?;
+    let path = &st.doc.paths[index];
+    let rename = if p.get("rename").is_some() { name(p, "rename")?.trim() } else { target };
+    if rename != target
+        && (rename == "layer" || rename == "Work Path" || rename.eq_ignore_ascii_case("work") || st.doc.paths.iter().any(|path| path.name == rename))
+    {
+        return Err(bad("Choose a unique, non-reserved ruler name"));
+    }
+    let active = flag(p, "active", path.symmetry.as_ref().is_some_and(|s| s.active))?;
+    let mut rule = settings(path).cloned();
+    if has_settings(p) {
+        rule = Some(parse(&st.doc, p, rule.unwrap_or_default())?);
+    }
+    let before = st.symmetry.clone();
+    let from = st.history.row_id(st.history.past_len());
+    let after = s.edit("Edit Symmetry Ruler", |doc, _| {
+        let named = &mut doc.paths[index];
+        let sym = named.symmetry.as_mut().ok_or_else(|| bad("Missing ruler"))?;
+        sym.ruler = rule.clone();
+        sym.active = active;
+        if rename != target {
+            named.name = rename.to_owned();
+            update_links(doc, target, Some(rename));
+            if let Some(c) = doc.clipping_path.as_mut().filter(|c| c.name == target) {
+                c.name = rename.to_owned();
+            }
+        }
+        validate(doc)?;
+        let mut enabled = doc.paths.iter().filter(|p| p.symmetry.as_ref().is_some_and(|s| s.active));
+        if enabled.clone().count() > rulers::MAX_RULERS {
+            return Err(bad("Too many active rulers"));
+        }
+        if active && enabled.any(|p| rulers::saved(p).is_none()) {
+            return Err(bad("Disable the other symmetry before enabling a straight ruler"));
+        }
+        Ok(active_in(doc))
+    })?;
+    crate::action_history::note_symmetry_step(s);
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    if rename != target {
+        super::rename_last_used(st, target, rename);
+    }
+    st.symmetry = after.clone();
+    super::remember_step(st, from, before, after);
+    Ok(json!({"ruler":rename,"active":active,"settings":rule,"parent":ruler_parent(&st.doc,rename)}))
+}

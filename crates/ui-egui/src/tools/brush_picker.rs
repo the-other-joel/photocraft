@@ -484,24 +484,27 @@ pub(crate) fn clone_source_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     panel_toggle(ui, app, PanelToggle::CloneSource);
 }
 
+/// Beside the symmetry preset menu for the Brush, Pencil and Eraser.
+pub(crate) fn rulers_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+    panel_toggle(ui, app, PanelToggle::SymmetryRulers);
+}
+
 /// Which existing panel the options-bar button controls.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, MemoProps)]
 enum PanelToggle {
     BrushSettings,
     CloneSource,
+    SymmetryRulers,
 }
 
 fn panel_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp, panel: PanelToggle) {
     let (key, id, command) = match panel {
         PanelToggle::BrushSettings => ("brush-settings-toggle", "brushSettings", "window.panel.brushSettings"),
         PanelToggle::CloneSource => ("clone-source-toggle", "cloneSource", "window.panel.cloneSource"),
+        PanelToggle::SymmetryRulers => ("rulers-toggle", "symmetryRulers", "window.panel.symmetryRulers"),
     };
     let mut toggled = Vec::new();
-    let props = ToggleProps {
-        clone_source: matches!(panel, PanelToggle::CloneSource),
-        shown: crate::panel_docking::is_shown(app, id),
-        toggled: Outbox::new(&mut toggled),
-    };
+    let props = ToggleProps { panel, shown: crate::panel_docking::is_shown(app, id), toggled: Outbox::new(&mut toggled) };
     let _ = MemoView::new(key, props, toggle_view).show(ui);
     if !toggled.is_empty()
         && let Err(e) = crate::menus::invoke(app, ui.ctx(), command, json!({}))
@@ -513,17 +516,17 @@ fn panel_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp, panel: PanelToggle) 
 /// Every input of a panel toggle.
 #[derive(MemoProps)]
 struct ToggleProps<'a> {
-    clone_source: bool,
+    panel: PanelToggle,
     shown: bool,
     toggled: Outbox<'a, ()>,
 }
 
 /// The panel toggle's view; only its panel kind and open state invalidate an idle replay.
 fn toggle_view(props: &mut ToggleProps<'_>, ui: &mut egui::Ui) {
-    let (label, tip, icon) = if props.clone_source {
-        (tl!("Toggle the Clone Source panel"), tl!("Toggle the Clone Source panel"), "sampler")
-    } else {
-        (tl!("Toggle the Brush Settings panel"), tl!("Toggle the Brush Settings panel  (F5)"), "adjustments")
+    let (label, tip, icon) = match props.panel {
+        PanelToggle::CloneSource => (tl!("Toggle the Clone Source panel"), tl!("Toggle the Clone Source panel"), "sampler"),
+        PanelToggle::BrushSettings => (tl!("Toggle the Brush Settings panel"), tl!("Toggle the Brush Settings panel  (F5)"), "adjustments"),
+        PanelToggle::SymmetryRulers => (tl!("Toggle the Symmetry Rulers panel"), tl!("Toggle the Symmetry Rulers panel"), "ruler"),
     };
     let mut on = props.shown;
     ToggleButton::new(label, Bind::bound(&mut on)).icon(craft::behavior::IconId::new(icon)).icon_only().tooltip(tip).show(ui);

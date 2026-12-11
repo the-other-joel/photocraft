@@ -60,7 +60,14 @@ pub(super) fn paths_list(s: &Session) -> Result<Value> {
         }
     });
     Ok(json!({
-        "paths": doc.paths.iter().map(|p| json!({ "name": p.name, "knots": knots(&p.path), "subpaths": p.path.subpaths.len() })).collect::<Vec<_>>(),
+        "paths": doc.paths.iter().map(|p| {
+            let mut item = json!({ "name": p.name, "knots": knots(&p.path), "subpaths": p.path.subpaths.len() });
+            if let Some(sym) = p.symmetry.as_ref() {
+                item["symmetry"] = json!(sym);
+                item["resolvedParent"] = json!(crate::symmetry_cmds::ruler_parent(doc, &p.name));
+            }
+            item
+        }).collect::<Vec<_>>(),
         "workPath": doc.work_path.as_ref().map(|p| json!({ "knots": knots(p), "subpaths": p.subpaths.len() })),
         "clippingPath": doc.clipping_path.as_ref().map(|c| json!({ "name": c.name, "flatness": c.flatness })),
         "layerPath": layer,
@@ -129,10 +136,12 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
             doc.work_path = Some(merge(doc.work_path.as_ref(), path)?);
         } else {
             let n = name.clone().unwrap_or_default();
+            let ruler = crate::symmetry_cmds::before_ruler_edit(doc, &source)?;
             match doc.paths.iter_mut().find(|q| q.name == n) {
                 Some(q) => {
                     q.path = merge(Some(&q.path), path)?;
                     crate::symmetry_cmds::check_edited_path(doc, &source);
+                    crate::symmetry_cmds::carry_ruler_children(doc, ruler)?;
                 }
                 None => doc.paths.push(NamedPath { name: n, path: merge(None, path)?, psd_raw: None, symmetry: None }),
             }
@@ -158,17 +167,24 @@ pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
             return doc.work_path.take().map(|_| ()).ok_or_else(|| EngineError::Other("no work path".into()));
         }
         let n = name.clone().unwrap_or_default();
+        crate::symmetry_cmds::before_ruler_edit(doc, &n)?;
         let before = doc.paths.len();
         doc.paths.retain(|q| q.name != n);
         if doc.paths.len() == before {
             return Err(EngineError::Other(format!("no path named \"{n}\"")));
         }
+        crate::symmetry_cmds::update_links(doc, &n, None);
         if doc.clipping_path.as_ref().is_some_and(|c| c.name == n) {
             doc.clipping_path = None;
         }
         Ok(())
     })?;
     crate::symmetry_cmds::path_deleted(s, symmetry);
+    if let Some(st) = s.active_mut()
+        && matches!(&st.ruler_options.branch, crate::symmetry_cmds::RulerBranch::Manual(n) if n == source)
+    {
+        st.ruler_options.branch = Default::default();
+    }
     Ok(Value::Null)
 }
 
@@ -443,6 +459,7 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(out);
     }
     s.edit(label, |doc, _| {
+        let ruler = crate::symmetry_cmds::before_ruler_edit(doc, &name)?;
         let path = path_mut(doc, &name, layer_id)?;
         *path = match &anchors {
             Some(anchors) => map_selected_points(path, anchors, &map)?,
@@ -453,6 +470,7 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
             },
         };
         crate::symmetry_cmds::check_edited_path(doc, &name);
+        crate::symmetry_cmds::carry_ruler_children(doc, ruler)?;
         Ok(())
     })?;
     crate::symmetry_cmds::follow_ruler_edit(s, &name);
@@ -483,7 +501,7 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
             let path = doc.work_path.take().ok_or_else(|| EngineError::Other("no work path".into()))?;
             let symmetry = follows.then(|| {
                 crate::symmetry_cmds::deactivate(doc);
-                photocraft_doc::PathSymmetry { preset: None, active: true }
+                photocraft_doc::PathSymmetry { preset: None, active: true, ruler: None }
             });
             doc.paths.push(NamedPath { name: to.clone(), path, psd_raw: None, symmetry });
             return Ok(());
@@ -491,6 +509,7 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
         let n = name.clone().unwrap_or_default();
         let q = doc.paths.iter_mut().find(|q| q.name == n).ok_or_else(|| EngineError::Other(format!("no path named \"{n}\"")))?;
         q.name = to.clone();
+        crate::symmetry_cmds::update_links(doc, &n, Some(&to));
         if let Some(c) = doc.clipping_path.as_mut()
             && c.name == n
         {

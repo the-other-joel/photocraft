@@ -297,6 +297,8 @@ select.subject
 select.refineEdge
 select.focusArea
 layer.removeBackground
+paint.configureRuler
+paint.rulerOptions
 paint.setSymmetry
 paint.transformSymmetry
 paint.symmetryFromPath

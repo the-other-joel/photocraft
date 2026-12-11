@@ -46,6 +46,8 @@ pub struct DocState {
     pub isolated_layers: Vec<LayerId>,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
     pub symmetry: Option<symmetry_cmds::PaintingSymmetry>,
+    /// Per-document drawing choices. Changing these leaves saved paths untouched.
+    pub ruler_options: symmetry_cmds::RulerOptions,
     /// The symmetry Symmetry Off last turned off, which Last Used Symmetry brings back (#17379).
     /// Tool state, like `symmetry`.
     pub last_symmetry: Option<symmetry_cmds::PaintingSymmetry>,
@@ -189,6 +191,7 @@ impl DocState {
             isolated_layers: Vec::new(),
             symmetry,
             last_symmetry: None,
+            ruler_options: Default::default(),
             symmetry_hidden: false,
             fx_collapsed: Vec::new(),
             show_only: None,

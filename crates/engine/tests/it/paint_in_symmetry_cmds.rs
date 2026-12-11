@@ -20,6 +20,100 @@ mod preset_tests {
         st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)
     }
 
+    // Folder mirror at 40, local mirror at 24 and its virtual counterpart at 56.
+    fn nested() -> Session {
+        let mut s = session(8, "rgb");
+        let (folder, child) = s
+            .edit("Ruler targets", |doc, active| {
+                let ink = Layer::raster("Ink", doc.pixel_format());
+                let id = ink.id;
+                let sibling = Layer::raster("Sibling", doc.pixel_format());
+                let outside = Layer::raster("Outside", doc.pixel_format());
+                let group = Layer::group("Folder", vec![ink, sibling]);
+                let folder = group.id;
+                doc.layers.push(group);
+                doc.layers.push(outside);
+                *active = Some(id);
+                Ok((folder.0, id.0))
+            })
+            .unwrap();
+        s.execute("paint.setSymmetry", json!({"mode":"vertical","center":[40,30],"history":true,"owner":folder,"scope":"folder"})).unwrap();
+        s.execute("paint.setSymmetry", json!({"mode":"vertical","center":[24,30],"history":true,"owner":child,"scope":"layer","add":true})).unwrap();
+        s
+    }
+
+    #[test]
+    fn nested_marks_from_either_side_match_live_brush_pencil_eraser_and_undo() {
+        for (command, erase) in [("paint.stroke", false), ("paint.pencil", false), ("paint.stroke", true)] {
+            let mut s = nested();
+            if erase {
+                s.execute("edit.fill", json!({"color":"#000000"})).unwrap();
+            }
+            let before = s.active().unwrap().doc.clone();
+            for start in [12, 36, 44, 68, 24, 56] {
+                let params = json!({"points":[[start,30]],"size":5,"hardness":1.0,"opacity":0.5,"erase":erase,"seed":7});
+                let live = LiveStroke::begin_with(&s, command, &params).unwrap();
+                s.execute(command, params).unwrap();
+                let preview = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap();
+                // On a child axis the local copy coincides and must not deepen the mirrored opacity either.
+                let expected = if start == 24 || start == 56 { &[24, 56][..] } else { &[12, 36, 44, 68][..] };
+                for x in [12, 24, 36, 44, 56, 68] {
+                    let alpha = if expected.contains(&x) {
+                        0.5
+                    } else if erase {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    for actual in [pixel(&s, x, 30), preview.rgba(x, 30)] {
+                        assert!((actual[3] - alpha).abs() < 0.02, "{command}, erase={erase}, start={start}, x={x}, got {actual:?}");
+                    }
+                }
+                assert!(s.undo());
+                assert_eq!(s.active().unwrap().doc, before);
+            }
+        }
+    }
+
+    #[test]
+    fn the_stroke_keeps_its_original_branch_after_crossing_a_nearer_child() {
+        let mut s = nested();
+        let owner = s.active().unwrap().active_layer.unwrap().0;
+        s.execute("paint.setSymmetry", json!({"mode":"vertical","center":[10,30],"history":true,"owner":owner,"scope":"layer","add":true})).unwrap();
+        let mut params = json!({"points":[[30,10]],"size":3,"hardness":1.0,"smoothing":0.0,"seed":7});
+        let mut live = LiveStroke::begin(&s, &params).unwrap();
+        live.push(&[StrokePoint::without_pressure(12.0, 50.0)]).unwrap();
+        params["points"] = json!([[30, 10], [12, 50]]);
+        s.execute("paint.stroke", params.clone()).unwrap();
+        let st = s.active().unwrap();
+        let id = st.active_layer.unwrap();
+        for doc in [&st.doc, &live.doc] {
+            let surf = doc.layer(id).unwrap().surface().unwrap();
+            assert!(surf.rgba(36, 50)[3] > 0.5 && surf.rgba(44, 50)[3] > 0.5);
+            assert!(surf.rgba(8, 50)[3] < 0.01 && surf.rgba(72, 50)[3] < 0.01);
+        }
+        // A new stroke at the same endpoint now picks the nearer mirror at x=10.
+        params["points"] = json!([[12, 50]]);
+        s.execute("paint.stroke", params).unwrap();
+        assert!(pixel(&s, 8, 50)[3] > 0.5 && pixel(&s, 72, 50)[3] > 0.5);
+    }
+
+    #[test]
+    fn symmetry_scope_follows_the_explicit_paint_target() {
+        let mut s = nested();
+        for target in ["Sibling", "Outside"] {
+            let params = json!({"layer":target,"points":[[12,30]],"size":5,"hardness":1.0});
+            let live = LiveStroke::begin(&s, &params).unwrap();
+            s.execute("paint.stroke", params).unwrap();
+            for doc in [&s.active().unwrap().doc, &live.doc] {
+                let surf = doc.walk().into_iter().find(|(_, _, l)| l.name == target).unwrap().2.surface().unwrap();
+                assert!(surf.rgba(12, 30)[3] > 0.9);
+                assert_eq!(surf.rgba(68, 30)[3] > 0.9, target == "Sibling");
+                assert!(surf.rgba(36, 30)[3] < 0.01 && surf.rgba(44, 30)[3] < 0.01);
+            }
+        }
+    }
+
     #[test]
     fn every_preset_live_preview_matches_committed_pixels_and_undo_at_every_depth() {
         for depth in [8, 16, 32] {

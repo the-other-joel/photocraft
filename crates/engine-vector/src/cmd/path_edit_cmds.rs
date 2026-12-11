@@ -100,10 +100,12 @@ fn edit_path(s: &mut Session, cmd: &str, p: &Value, label: &str, f: impl FnOnce(
             Ok(path_json(&sh.path))
         })?,
         None => s.edit(label, |doc, _| {
+            let ruler = photocraft_engine_core::symmetry_cmds::before_ruler_edit(doc, &name)?;
             let path = path_mut(doc, &name, layer)?;
             f(path).map_err(|e| bad(cmd, e))?;
             let result = path_json(path);
             photocraft_engine_core::symmetry_cmds::check_edited_path(doc, &name);
+            photocraft_engine_core::symmetry_cmds::carry_ruler_children(doc, ruler)?;
             Ok(result)
         })?,
     };

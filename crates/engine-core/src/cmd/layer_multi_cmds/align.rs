@@ -137,6 +137,7 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         move_layers(doc, &before, &moves)?;
         Ok(moves.iter().filter(|m| m.1 != 0 || m.2 != 0).count())
     })?;
+    crate::transform_cmds::owned_rulers::refresh(s);
     Ok(json!({"moved": moved}))
 }
 
@@ -219,6 +220,7 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
         move_layers(doc, &before, &moves)?;
         Ok(moves.iter().filter(|m| m.1 != 0 || m.2 != 0).count())
     })?;
+    crate::transform_cmds::owned_rulers::refresh(s);
     Ok(json!({"moved": moved}))
 }
 

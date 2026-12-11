@@ -62,7 +62,19 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(tree) = &*model else { return };
     let thumbs = Thumbnails::<LayerThumb<LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
     let source = PhotoThumbs::new(app, &st.doc);
+    let rulers = super::symmetry_rulers::Indicators::new(&st.doc);
+    let mut ruler_click = None;
     let mut panel = LayersPanel::new(tree).settings(settings).thumbnails(&thumbs, &source).filter(Bind::bound(&mut filter)).document(st.doc.id);
+    if let Some(rulers) = &rulers {
+        panel = panel.trailing(
+            |id, _| rulers.button(&st.doc, *id),
+            |id, response| {
+                if response.clicked() {
+                    ruler_click = Some((*id, response.mods.shift));
+                }
+            },
+        );
+    }
     if !holds_menu {
         panel = panel.row_menu(|target| layers_tree::row_menu_rows(app, tree, target));
     }
@@ -112,6 +124,9 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         None => app.reorder_preview = None,
     }
     super::layers_events::apply_layers_events(app, &ctx, out.events);
+    if let Some((id, shift)) = ruler_click {
+        super::symmetry_rulers::Indicators::clicked(app, id, shift);
+    }
 }
 
 /// Arrow keys held after a press on the Layers panel, until a pass of the panel has taken the press.

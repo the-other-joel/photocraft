@@ -21,7 +21,8 @@ fn is_valid(app: &PhotocraftApp) -> bool {
 fn canvas_pass(app: &mut PhotocraftApp, focused: bool) {
     let ctx = app.ctx().clone();
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(500.0, 400.0));
-    ctx.run_ui(RawInput { focused, screen_rect: Some(rect), ..Default::default() }, |ui| canvas_controls(ui, app, rect)).textures_delta.clear();
+    let view = craft::behavior::CanvasView::new(rect, Point::ZERO, 1.0);
+    ctx.run_ui(RawInput { focused, screen_rect: Some(rect), ..Default::default() }, |ui| canvas_controls(ui, app, rect, &view)).textures_delta.clear();
 }
 
 #[test]
@@ -65,6 +66,32 @@ fn cancel_competing_edits_tool_document_and_focus_changes_drop_only_the_preview(
     canvas_pass(&mut app, false);
     assert!(app.ui.symmetry_transform.is_none());
     assert_eq!(preset(&app).unwrap().mode, SymmetryMode::Horizontal);
+}
+
+#[test]
+fn handles_move_and_rotate_the_saved_ruler_without_detaching_it() {
+    use craft::behavior::{EditEvent, GestureId};
+    let mut app = app();
+    let owner = app.session.active().unwrap().active_layer.unwrap();
+    let ruler = app.run("paint.setSymmetry", json!({"mode":"vertical","history":true,"owner":owner.0})).unwrap();
+    let name = ruler["path"].as_str().unwrap();
+    let before = app.session.active().unwrap().doc.paths[0].clone();
+    open(&mut app);
+    let session = &mut app.ui.symmetry_transform.as_mut().unwrap().session;
+    let mut moved = session.original();
+    moved.center = Point::new(40.0, 30.0);
+    moved.rotation += 90.0;
+    session.apply(&EditEvent::update(GestureId::new(1), moved));
+    commit(&mut app);
+
+    let st = app.session.active().unwrap();
+    assert_eq!(st.symmetry.as_ref().unwrap().bound_path(), Some(name));
+    let after = &st.doc.paths[0];
+    assert_eq!(after.symmetry, before.symmetry);
+    let (_, top, _, bottom) = after.path.control_bounds().unwrap();
+    assert!((top - moved.center.y).abs() < 1e-6 && (bottom - moved.center.y).abs() < 1e-6);
+    assert!(app.session.undo());
+    assert_eq!(app.session.active().unwrap().doc.paths[0], before);
 }
 
 #[test]

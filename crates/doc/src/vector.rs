@@ -186,6 +186,45 @@ pub struct PathSymmetry {
     pub preset: Option<String>,
     /// This path contributes to painting symmetry. Several single-axis presets can be active together.
     pub active: bool,
+    /// Absent in older files. Unattached paths retain independent document-wide behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ruler: Option<RulerSettings>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum RulerScope {
+    Layer,
+    Folder,
+    Document,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum RulerParent {
+    Auto,
+    Independent,
+    Explicit(String),
+    IgnoreInherited,
+}
+
+/// The owner supplies transforms. The parent supplies additional reflections.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RulerSettings {
+    pub owner: Option<crate::LayerId>,
+    pub scope: RulerScope,
+    pub parent: RulerParent,
+    pub locked: bool,
+    pub visible: bool,
+    pub follow_position: bool,
+    pub follow_rotation: bool,
+}
+
+impl Default for RulerSettings {
+    fn default() -> Self {
+        Self { owner: None, scope: RulerScope::Document, parent: RulerParent::Auto, locked: false, visible: true, follow_position: true, follow_rotation: true }
+    }
 }
 
 /// The document's clipping path (PSD resource 2999): which saved path clips on export.
