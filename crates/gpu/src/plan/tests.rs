@@ -755,3 +755,21 @@ fn planning_reads_cached_rows_instead_of_rebuilding_them() {
         assert!(rows.as_ref() == Some(&planted), "{}: the plan rebuilt rows the cache held", a.label());
     }
 }
+
+#[test]
+fn nested_live_folder_defers_to_the_compositor_that_renders_its_copies() {
+    use photocraft_doc::{LiveSymmetry, NamedPath, Path, PathSymmetry, Subpath};
+    let mut doc = Document::new("live", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    doc.paths.push(NamedPath {
+        name: "middle".into(),
+        path: Path::new(vec![Subpath::polyline(&[(4., 0.), (4., 8.)])]),
+        psd_raw: None,
+        symmetry: Some(PathSymmetry { preset: Some("vertical".into()), active: true, ruler: None }),
+    });
+    let mut group = Layer::group("inner", vec![Layer::raster("pixels", doc.pixel_format())]);
+    group.live_symmetry = Some(LiveSymmetry::default());
+    doc.layers.push(Layer::group("outer", vec![group]));
+    assert!(plan(&doc).is_err());
+    doc.layers[0].children_mut().unwrap()[0].live_symmetry = None;
+    assert!(plan(&doc).is_ok());
+}

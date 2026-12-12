@@ -29,6 +29,23 @@ pub fn carry_ruler_children(doc: &mut Document, before: Option<Ruler>) -> Result
     Ok(())
 }
 
+/// A display-only document for a pending straight ruler edit. The saved paths are the
+/// compositor's inputs, including linked children whose guides may be hidden.
+pub fn preview_live_ruler(doc: &Document, name: &str, params: &serde_json::Value) -> Option<Document> {
+    let before = before_ruler_edit(doc, name).ok()??;
+    let map = preset_map(params, before.preset.center).ok()?;
+    let moved = PaintingSymmetry::Preset(before.preset, None).transform(&map)?.preset()?;
+    let mut preview = doc.clone();
+    let named = preview.paths.iter_mut().find(|p| p.name == name)?;
+    named.path = named.path.transform(&map);
+    if !super::draws(&moved, named) {
+        named.path = super::preset_path(&moved, [doc.size.width, doc.size.height])?;
+    }
+    named.psd_raw = None;
+    carry_ruler_children(&mut preview, Some(before)).ok()?;
+    Some(preview)
+}
+
 /// Preview a moving ruler and its descendants without cloning the document or
 /// writing new paths on each frame of a drag.
 pub fn preview_ruler_edit(st: &DocState, name: &str, rect: [f64; 4], quad: [[f64; 2]; 4]) -> Option<Vec<RulerGuide>> {

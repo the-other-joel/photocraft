@@ -21,3 +21,9 @@ The catalog cleanup removes 136 dormant rows for branded composer labels, PDF pr
 The **Symmetry Rulers** panel manages straight painting mirrors. **Owner** determines
 which layer or folder carries the ruler when transformed. **Parent** determines
 which ruler reflects its marks. See [Painting with nested rulers](brush-parity.md#painting-with-nested-rulers).
+
+**Live Symmetry** mirrors the editable contents of a folder or Smart Object.
+**Source region** chooses which part of the artwork to mirror. **Select
+reflections** lets the Move tool reach the source through a reflection.
+**Make independent** gives separated copies their own embedded contents.
+See [Live symmetry on folders and Smart Objects](symmetry-rulers.md#live-symmetry-on-folders-and-smart-objects).

@@ -1,15 +1,134 @@
-# Symmetry ruler design decisions
+# Symmetry rulers
 
 **2026-12-11 · PhotoCraft fork**
 
-See [Painting with nested rulers](brush-parity.md#painting-with-nested-rulers)
-for setup, branch selection, automation and the reflection limit.
+For brush strokes, see [Painting with nested rulers](brush-parity.md#painting-with-nested-rulers)
+or [Painting with several independent rulers](brush-parity.md#painting-with-several-rulers).
+For artwork that follows a ruler as you move it, use live symmetry.
 
-The [existing independent rulers](brush-parity.md#painting-with-several-rulers) reflect
-the original stroke once per axis. Keep that behavior for saved independent rulers.
-The first priority is hierarchical raster drawing with a brush preview.
+## Live symmetry on folders and Smart Objects
 
-## First priority
+Live symmetry starts off. Turning it on mirrors existing artwork and future edits
+while keeping a single editable source. Save as `.pcraft` to keep this setup.
+
+1. In **Layers**, right-click a folder or Smart Object and choose **Add Ruler >
+   Vertical**. Position the line and press Enter. Skip this step if you already
+   have an active straight ruler.
+2. Right-click the same row and choose **Live Symmetry > Enable Live Symmetry**.
+   Hover over the butterfly at the right of the row to see the reflection count.
+3. Click the butterfly to open **Symmetry Rulers**. You can also open it from
+   **Window > Symmetry Rulers** and select the row in Layers. If the count is
+   zero, check that the chosen ruler is active.
+4. Edit the artwork inside the folder, or use **Layer > Smart Objects > Edit
+   Contents** and save the contents. All live reflections update together.
+
+Raster layers mirror strokes as you paint. To mirror existing pixels live, put
+the layer in an ordinary folder and enable live symmetry on the folder. Frames
+and artboards have no live symmetry controls.
+
+### Choose the source and rulers
+
+| Control | Effect |
+| --- | --- |
+| **Ruler** | **Automatic** looks for an active straight ruler on the selected row, then in enclosing folders, then on the document. Choose a saved ruler by name to keep using that particular line. |
+| **Inherit parent rulers** | Follows the chosen ruler up the hierarchy. Turn this off to use just that line. With inheritance off, **Automatic** looks only on this row. |
+| **Source region** | **Entire source** mirrors all the artwork. Choose one side to show only that side and its reflection. The labels change with the direction of the ruler. Switch back to **Entire source** to reveal the hidden artwork. |
+| **Select reflections** | Lets the Move tool pick the source through a reflection. Turn it off to keep reflections visible while picking through them. |
+
+For four matching details on a 1,000 px canvas, put a live ruler at x = 500
+on a folder. Put a Smart Object inside it with its own live ruler at x = 300.
+Draw a detail at x = 150. The object adds the detail at x = 450 and the folder
+reflects the pair to x = 550 and x = 850. Each live ruler acts once. The brush
+preview includes live copies, and painting inside the folder skips axes already
+used by live symmetry. Other painting rulers still work.
+
+The folder or object's mask and opacity apply to the combined result. To hide
+just the far-right detail, paint black on the outer folder's mask at x = 850.
+To repeat a masked detail everywhere, mask it inside the source.
+
+### Move a reflection
+
+Leave **Select reflections** on and choose **Move** with **Auto-Select** set to
+**Layer**. Drag a visible part of a reflection with just one row selected and
+no pixel selection. Dragging a folder's reflection moves the folder. On the
+original side you can pick its children individually.
+
+With a fixed vertical ruler on a parent folder, dragging the reflected object
+10 px right moves its source 10 px left. If the object owns the ruler, the
+object and ruler move together. To move one copy independently, first convert
+that reflection to a layer. Double-click a visible reflection of a live
+Smart Object with the Move tool to open its contents.
+
+### Separate one or all reflections
+
+Choose **Entire source**. When several reflections are available, choose a
+numbered ruler sequence or **All reflections** under **Convert**.
+
+- **Convert reflection to layer** places that copy below the source and leaves
+  the other reflections live. **Convert reflections to layers** separates the
+  full set and turns off live symmetry on that row.
+- Converted Smart Objects share their contents by default. **Make independent**
+  gives each converted copy its own embedded contents. Use **Layer > Smart
+  Objects > Embed Linked** first for any linked objects in the source.
+
+After separating one copy, the source remembers which reflection to skip.
+Choosing a different ruler or turning live symmetry off and back on resets
+that choice. The separated layer stays in the stack.
+
+To preserve the look of the set, move masks, clipping, layer effects and any
+reduced opacity or fill to a containing folder before conversion. The source
+must have 100% opacity and fill when you separate its reflections. To
+rasterize a live Smart Object, separate the reflections or disable live symmetry
+first. Disabling live symmetry leaves the source and its rulers available.
+
+### Smart Object contents and rulers
+
+- **Duplicate Layer** keeps shared contents. **New Smart Object via Copy** creates
+  an independent embedded source. Each duplicate gets its own attached rulers.
+  Saving **Edit Contents** updates every object sharing those contents in the
+  parent document. Saving edits to a linked source embeds the edited contents
+  and leaves the external file untouched.
+- **Convert to Smart Object** keeps a single layer's rulers or a live folder's
+  own rulers on the new object. Rulers inside the folder travel with their
+  owners into the cropped contents. For a folder without live symmetry, its
+  own folder rulers travel inside too. Document-wide rulers stay on the canvas.
+- A child ruler can inherit from the live folder again when unpacked.
+  Other explicit links to outside parents become independent inside
+  the contents. If conversion would break another live layer's link or leave
+  an outside child without its parent ruler, include the related layers or
+  reassign the ruler first.
+- **Convert to Layers** brings the internal rulers back at the object's current
+  placement, renaming conflicting paths and updating their links. A live object
+  keeps its reflections on a containing folder. **Reset Transform** carries the
+  object's attached rulers back with it.
+
+### Limits and automation
+
+Live documents currently use the CPU compositor. On large canvases, try
+fewer active axes if painting becomes slow. Dragging a ruler previews its
+reflections. During a normal Free Transform of the artwork, the preview can
+show just the source until you commit or cancel.
+
+Up to 19 rulers can be active. Live symmetry allows 20 placements including
+the source, counting nested levels together. Two levels with four placements
+each use 16. If the panel reports a limit, shorten the branch or turn off
+**Inherit parent rulers** on a level.
+
+The symmetry commands use the active row by default. Pass a layer ID in
+`layer` to target another row. Use `layer.pickAt` to find it on the canvas.
+
+| Command | Example parameters | Result |
+| --- | --- | --- |
+| `layer.liveSymmetry` | `{"enabled":true,"ruler":null,"inherit":true,"region":"entire","selectable":true}` | Enables automatic selection. A saved path name pins a ruler. Regions `left` and `right` follow the direction of the line. |
+| `layer.liveSymmetry` | `{}` | Reads settings, `waitingForRuler` and current `placements`. Instance 0 is the source. Reflections start at 1. |
+| `layer.pickAt` | `{"x":850,"y":120,"select":false}` | Reports the layer and, on a selectable reflection, its `instance`. |
+| `layer.transformReflection` | `{"instance":1,"matrix":[1,0,0,1,10,0]}` | Moves the first reflection 10 px right in document space by transforming its source. |
+| `layer.expandSymmetry` | `{"instance":1,"independent":true}` | Separates one reflection with independent contents. Omit `instance` for all. |
+
+Read the placements again after changing a ruler or separating a reflection,
+since the remaining numbers can change.
+
+## Painting and transform decisions
 
 ### Layer and folder transforms
 
@@ -65,7 +184,7 @@ at x = 300. The right guide is the reflection of the child across the folder axi
   and on-canvas handles. Support naming, locking, visibility, activation, scope
   and reparenting. Hiding guides leaves painting enabled. Allow temporary
   suspension of the parent, local ruler or all symmetry.
-- Dock Symmetry Rulers beside Layers. Bring it into view from the brush toolbar
+- Dock Symmetry Rulers beside Layers. Bring it into view from the Window menu
   and make creation available directly from Layers, even on a blank document.
   Straight rulers default to the selected layer or folder. Offer an explicit
   document-wide target and preserve ownership when opening older drawings.

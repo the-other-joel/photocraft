@@ -169,6 +169,32 @@ pub(super) fn validate(doc: &Document) -> Result<()> {
 }
 
 pub(crate) fn update_links(doc: &mut Document, from: &str, to: Option<&str>) {
+    fn update(layers: &mut [photocraft_doc::Layer], from: &str, to: Option<&str>) {
+        for l in layers {
+            if let Some(binding) = &mut l.live_symmetry {
+                if binding.ruler.as_deref() == Some(from) {
+                    if let Some(name) = to {
+                        binding.ruler = Some(name.to_owned())
+                    } else {
+                        l.live_symmetry = None;
+                    }
+                }
+                if let Some(binding) = &mut l.live_symmetry {
+                    binding.excluded.retain_mut(|key| {
+                        for entry in key.iter_mut().filter(|s| s.as_str() == from) {
+                            let Some(new) = to else { return false };
+                            *entry = new.to_owned();
+                        }
+                        true
+                    });
+                }
+            }
+            if let Some(children) = l.children_mut() {
+                update(children, from, to)
+            }
+        }
+    }
+    update(&mut doc.layers, from, to);
     for rule in doc.paths.iter_mut().filter_map(|p| p.symmetry.as_mut()?.ruler.as_mut()) {
         if matches!(&rule.parent, RulerParent::Explicit(name) if name == from) {
             rule.parent = to.map_or(RulerParent::Independent, |s| RulerParent::Explicit(s.to_owned()));

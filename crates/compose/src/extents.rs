@@ -73,6 +73,9 @@ fn frame_stroke_bounds(layer: &Layer, canvas: Rect) -> Rect {
 /// children count with their own effects (a child's outside stroke shapes the group's drop
 /// shadow and must not be cut off at the child's pixels, #3274).
 pub fn effect_source_bounds(layer: &Layer, canvas: Rect) -> Rect {
+    if layer.live_symmetry.is_some() {
+        return canvas;
+    }
     if layer.frame.is_some() {
         return layer_bounds(layer, canvas);
     }
@@ -502,6 +505,9 @@ fn join(a: Rect, b: Rect) -> Rect {
 /// must never be translated, as a Move drag preview would. Use the context-free [`change_bounds`],
 /// which moves with the layer, for that.
 pub fn change_bounds_in(layers: &[Layer], k: usize, ancestors: &Ancestors, depth: photocraft_color::SampleType, canvas: Rect) -> Option<Rect> {
+    if ancestors.iter().any(|(ls, g)| ls.get(*g).is_some_and(|l| l.live_symmetry.is_some())) {
+        return None;
+    }
     let layer = layers.get(k)?;
     if layer.clipped && matches!(layer.content, LayerContent::Adjustment(_)) {
         let base = layers.get(..k)?.iter().rev().find(|l| !l.clipped)?;
@@ -670,6 +676,10 @@ pub fn effects_reach(layer: &Layer) -> Option<Rect> {
 /// has a transparent default pixel), so its effects can't change pixels beyond its bounds grown
 /// by their reach.
 pub fn transparent_outside(layer: &Layer) -> bool {
+    // The source bounds alone cannot constrain a reflection through a document ruler.
+    if layer.live_symmetry.is_some() {
+        return false;
+    }
     match &layer.content {
         LayerContent::Group(g) => g.children.iter().filter(|c| c.visible).all(transparent_outside),
         // Fill layers cover the canvas (their bounds); adjustments draw nothing of their own.

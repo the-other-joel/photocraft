@@ -35,7 +35,12 @@ impl<'a> UniformAreas<'a> {
         // Hidden layers are not composited: one with an effect must not rule the shortcut out.
         for l in crate::visible_layers(&doc.layers) {
             let effects = crate::effects::has_effects(l);
-            if effects || l.vector_mask.as_ref().is_some_and(|mask| mask.enabled) || l.video.is_some() || l.blend == BlendMode::Dissolve {
+            if l.live_symmetry.is_some()
+                || effects
+                || l.vector_mask.as_ref().is_some_and(|mask| mask.enabled)
+                || l.video.is_some()
+                || l.blend == BlendMode::Dissolve
+            {
                 return None;
             }
             if let Some(m) = l.mask.as_ref().filter(|mask| mask.enabled) {

@@ -119,6 +119,14 @@ pub fn proxy_document(doc: &Document, k: u32) -> Document {
         return p;
     }
     p.size = Size::new(doc.size.width.div_ceil(k), doc.size.height.div_ceil(k));
+    if photocraft_doc::live_symmetry::any(doc) {
+        let scale = Affine::scale(1.0 / f64::from(k));
+        for path in &mut p.paths {
+            if path.symmetry.is_some() {
+                path.path = path.path.transform(&scale);
+            }
+        }
+    }
     for l in &mut p.layers {
         shrink_layer(l, k);
     }
@@ -139,7 +147,10 @@ pub fn proxy_document(doc: &Document, k: u32) -> Document {
 /// Nonempty paths can still anchor fill layouts even when their mask density is zero.
 pub fn proxy_faithful(doc: &Document) -> bool {
     // Hidden layers (and what they hold) are not composited, so they don't count.
-    crate::visible_layers(&doc.layers).iter().all(|l| !crate::effects::has_effects(l) && l.vector_mask.as_ref().is_none_or(|v| !v.enabled || v.path.is_empty()))
+    // A viewport page may need the source on a completely different page.
+    crate::visible_layers(&doc.layers)
+        .iter()
+        .all(|l| l.live_symmetry.is_none() && !crate::effects::has_effects(l) && l.vector_mask.as_ref().is_none_or(|v| !v.enabled || v.path.is_empty()))
 }
 
 #[cfg(test)]

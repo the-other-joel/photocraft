@@ -3,24 +3,84 @@ use craft::behavior::kurbo::{BezPath, Circle, Point, Rect, Shape as _};
 use craft::behavior::{CanvasView, Cursor, PaintedCursor};
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::Show as _;
+use photocraft_doc::live_symmetry::walk_live;
+use photocraft_engine::DocState;
+use photocraft_engine::mask_view_cmds::{self, MaskViewMode};
 use photocraft_engine::symmetry_cmds::{StrokeSymmetry, resolve_stroke};
+use photocraft_geom::{Affine, Point as DocPoint};
 use photocraft_paint::StrokePoint;
 
 use super::{PhotocraftApp, paint_tool::stroking, strokes};
 use crate::state::Tool;
 
-/// The original location already has the pointer. Each coincident copy needs only one outline.
-fn copies(symmetry: &StrokeSymmetry, at: Point) -> Vec<Point> {
-    let mut points: Vec<Point> = Vec::with_capacity(symmetry.mirror_count());
-    for pass in symmetry.reflected_passes(&[StrokePoint::without_pressure(at.x, at.y)]) {
-        if let Some(p) = pass.first() {
-            let q = Point::new(p.x, p.y);
-            if q.is_finite() && at.distance(q) > 1e-6 && !points.iter().any(|&p| p.distance(q) <= 1e-6) {
-                points.push(q);
+/// Paint passes move brush centres. Live folders then transform the painted
+/// shape too, so a sampled tip or snapped Pencil cell needs its source geometry.
+struct Tip {
+    source: Point,
+    center: Point,
+    map: Affine,
+}
+
+impl Tip {
+    fn painted(source: Point) -> Self {
+        Self { source, center: source, map: Affine::IDENTITY }
+    }
+}
+
+fn copies(app: &PhotocraftApp, st: &DocState, symmetry: Option<&StrokeSymmetry>, at: Point) -> Vec<Tip> {
+    let mut tips = vec![Tip::painted(at)];
+    if let Some(symmetry) = symmetry {
+        for pass in symmetry.reflected_passes(&[StrokePoint::without_pressure(at.x, at.y)]) {
+            if let Some(p) = pass.first() {
+                tips.push(Tip::painted(Point::new(p.x, p.y)));
             }
         }
     }
-    points
+    // Channels and an isolated mask are viewed outside the layer composite.
+    if let Some(id) = st.active_layer
+        && !photocraft_engine::channel_cmds::edits_channel(&app.session)
+        && mask_view_cmds::current(st).is_none_or(|view| view.mode != MaskViewMode::Gray)
+    {
+        let mut levels = Vec::new();
+        let result = walk_live(&st.doc, id, |owner, _, maps| {
+            // The owner's mask is applied after its reflections. Editing it
+            // still changes the source of any enclosing live folder.
+            if !maps.is_empty() && (owner.id != id || strokes::paint_target_for_document(app, st) != "mask") {
+                levels.push((owner, maps));
+            }
+        });
+        if result.is_err() {
+            return Vec::new();
+        }
+        for (owner, maps) in levels.into_iter().rev() {
+            let mask = photocraft_compose::masks::combined_mask(owner, st.doc.bounds());
+            let mut reflected = Vec::with_capacity(tips.len() * maps.len());
+            for tip in tips {
+                let source = DocPoint::new(tip.center.x, tip.center.y);
+                for placement in &maps {
+                    if !placement.includes(source) {
+                        continue;
+                    }
+                    let p = placement.map.apply(source);
+                    let (x, y) = (p.x.floor() as i32, p.y.floor() as i32);
+                    let coverage = mask.as_ref().map_or_else(|| owner.mask.as_ref().map_or(1., |m| m.value(x, y)), |m| m.sample_channel(x, y, 0));
+                    if coverage > 0. {
+                        reflected.push(Tip { source: tip.source, center: Point::new(p.x, p.y), map: placement.map.mul(&tip.map) });
+                    }
+                }
+            }
+            tips = reflected;
+        }
+    }
+    // Deduplicate only after clipping. A later copy can still be visible when
+    // an earlier one was hidden by an inner folder.
+    let mut unique: Vec<Tip> = Vec::new();
+    for tip in tips {
+        if tip.center.is_finite() && at.distance(tip.center) > 1e-6 && !unique.iter().any(|other| other.center.distance(tip.center) <= 1e-6) {
+            unique.push(tip);
+        }
+    }
+    unique
 }
 
 /// A channel has no owning layer. Layer and folder masks keep their owner.
@@ -29,19 +89,19 @@ pub(super) fn at_press(app: &PhotocraftApp, st: &photocraft_engine::DocState, po
     resolve_stroke(st, layer, point).ok().flatten()
 }
 
-fn positions(app: &PhotocraftApp, pointer: [f64; 2], shift: bool) -> Vec<Point> {
-    let Some(st) = app.session.active().filter(|st| st.symmetry.is_some()) else { return Vec::new() };
+fn positions(app: &PhotocraftApp, pointer: [f64; 2], shift: bool) -> Vec<Tip> {
+    let Some(st) = app.session.active().filter(|st| st.symmetry.is_some() || !st.doc.paths.is_empty()) else { return Vec::new() };
     let stroke = stroking(app);
     let tool = app.ui.tool;
     let snap = |[x, y]: [f64; 2]| strokes::snap_aliased_tip(app, tool, x, y);
     let (x, y) = snap(stroke.and_then(|s| s.pointer_at).unwrap_or(pointer));
     let at = Point::new(x, y);
     if let Some(live) = app.session.active_index().and_then(|idx| strokes::live_stroke(app, idx)) {
-        return live.symmetry.as_ref().map_or_else(Vec::new, |sym| copies(sym, at));
+        return copies(app, st, live.symmetry.as_ref(), at);
     }
     // A Shift-click connects to an existing mark. Its first point determines the branch.
     let (sx, sy) = snap(stroke.map(|s| s.start).or_else(|| crate::stroke_constraint::line_preview_start(app, tool, shift)).unwrap_or(pointer));
-    at_press(app, st, [sx, sy]).map_or_else(Vec::new, |sym| copies(&sym, at))
+    copies(app, st, at_press(app, st, [sx, sy]).as_ref(), at)
 }
 
 /// A Pencil or Block tip snaps independently at each reflected location.
@@ -110,7 +170,14 @@ pub(super) fn show(ui: &mut egui::Ui, app: &PhotocraftApp, view: &CanvasView, cu
     {
         return;
     }
-    let paths: Vec<_> = positions(app, pointer, mods.shift).into_iter().filter_map(|at| outline(app, view, cursor, at)).collect();
+    let paths: Vec<_> = positions(app, pointer, mods.shift)
+        .into_iter()
+        .filter_map(|tip| {
+            let mut path = outline(app, view, cursor, tip.source)?;
+            path.apply_affine(craft::behavior::kurbo::Affine::new(tip.map.m));
+            Some(path)
+        })
+        .collect();
     if !paths.is_empty() {
         SelectionOutline::solid(tl!("Mirrored brush tips"), &paths).show_at(ui, view.rect);
     }
@@ -135,6 +202,33 @@ mod tests {
             }
             _ => false,
         }
+    }
+
+    #[test]
+    fn live_folder_reflects_the_painted_branch_but_not_its_own_mask_or_clipped_tips() {
+        let mut h = harness(Tool::Brush);
+        let app = h.state_mut();
+        let layer = app.run("layer.new.layer", json!({"name":"Details"})).unwrap()["layer"].clone();
+        app.run("layer.groupLayers", json!({"name":"Arm"})).unwrap();
+        let folder = app.session.active().unwrap().active_layer.unwrap().0;
+        app.run("paint.setSymmetry", json!({"mode":"vertical","center":[200,150],"history":true,"owner":folder})).unwrap();
+        app.run("paint.setSymmetry", json!({"mode":"vertical","center":[120,150],"history":true,"owner":layer,"add":true})).unwrap();
+        app.run("layer.liveSymmetry", json!({"layer":folder,"enabled":true})).unwrap();
+        app.run("layer.select", json!({"layer":layer,"mode":"replace"})).unwrap();
+        let xs = |app: &crate::PhotocraftApp| {
+            let mut xs: Vec<_> = super::positions(app, [180., 150.], false).into_iter().map(|p| p.center.x.round() as i32).collect();
+            xs.sort_unstable();
+            xs
+        };
+        // One painted reflection at 60. The live folder reflects both centres.
+        assert_eq!(xs(app), [60, 220, 340]);
+        app.run("layer.liveSymmetry", json!({"layer":folder,"region":"right"})).unwrap();
+        assert!(xs(app).is_empty());
+        app.run("layer.liveSymmetry", json!({"layer":folder,"region":"entire"})).unwrap();
+        app.run("layer.select", json!({"layer":folder,"mode":"replace"})).unwrap();
+        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        app.ui.mask_target = true;
+        assert!(xs(app).is_empty());
     }
 
     #[test]

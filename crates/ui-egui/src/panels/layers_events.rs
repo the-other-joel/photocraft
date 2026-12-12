@@ -699,6 +699,9 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, target: &MenuTarget<L
         return;
     }
     let Some(id) = layer else { return };
+    if super::layers_panel_ui::run_live(app, id, &craft::keymap::CommandRef::new(command)) {
+        return;
+    }
     if let Some(mode) = layers_tree::add_ruler_mode(command) {
         if let Err(error) = super::symmetry_rulers::add_for_layer(app, id, mode) {
             app.ui.status = error;

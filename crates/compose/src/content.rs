@@ -40,7 +40,29 @@ pub(crate) fn render_content(layer: &Layer, rect: Rect, cx: &Ctx) -> Option<Buff
 }
 
 pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<Option<Buffer>, A::Error> {
-    let mut buf = match &layer.content {
+    let copies = cx.live.for_layer(layer);
+    let Some(mut buf) =
+        (if copies.is_empty() { unmasked_with(layer, rect, cx, alloc) } else { super::live_symmetry::render_with(layer, rect, copies, cx, alloc) })?
+    else {
+        return Ok(None);
+    };
+    // A live layer has one mask in destination space, shared by the original and all copies.
+    if let Some(m) = mask_vals(layer, rect, cx) {
+        for (p, k) in buf.px.iter_mut().zip(&m) {
+            p[3] *= k;
+        }
+        recycle_mask(Some(m));
+    }
+    // A Frame's stroke lies over its masked content; the frame doesn't clip it.
+    if let Some(stroke) = shape_split::frame_stroke(layer, cx.canvas, cx.depth) {
+        blend_into(&mut buf, &surface_to_buffer_with(&stroke, rect, alloc)?, BlendMode::Normal, 1.0);
+    }
+    Ok(Some(buf))
+}
+
+/// The isolated source of one layer. Smart caches already contain the filtered pixels.
+pub(super) fn unmasked_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<Option<Buffer>, A::Error> {
+    let buf = match &layer.content {
         LayerContent::Group(g) => {
             let mut b = alloc.filled(rect, [0.0; 4])?;
             super::composite::composite_stack_at_with(&g.children, &mut b, cx, super::advanced::Scope::ISOLATED, alloc)?;
@@ -66,16 +88,6 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
             None => alloc.filled(rect, [0.0; 4])?,
         },
     };
-    if let Some(m) = mask_vals(layer, rect, cx) {
-        for (p, k) in buf.px.iter_mut().zip(&m) {
-            p[3] *= k;
-        }
-        recycle_mask(Some(m));
-    }
-    // A Frame's stroke lies over its masked content; the frame doesn't clip it.
-    if let Some(stroke) = shape_split::frame_stroke(layer, cx.canvas, cx.depth) {
-        blend_into(&mut buf, &surface_to_buffer_with(&stroke, rect, alloc)?, BlendMode::Normal, 1.0);
-    }
     Ok(Some(buf))
 }
 
@@ -215,6 +227,9 @@ pub(crate) fn render_fill(f: &Fill, rect: Rect, canvas: Rect, patterns: &pattern
 /// could reach in from outside). Clipped layers depend on the base, so they
 /// vanish with it.
 pub(crate) fn empty_in(layer: &Layer, rect: Rect) -> bool {
+    if layer.live_symmetry.is_some() {
+        return false;
+    }
     if effects::has_effects(layer) {
         // Render tiles away from a small text layer and its effects skip it entirely.
         return effects_reach(layer).is_some_and(|r| r.intersect(&rect).is_empty());

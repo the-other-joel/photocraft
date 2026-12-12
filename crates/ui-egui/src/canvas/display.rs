@@ -197,6 +197,22 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
     if let Some(l) = live_stroke(app, idx) {
         return (l.doc().clone(), l.display_key());
     }
+    // The ordinary transform box uses a constant key because its moving texture is an
+    // overlay. A live ruler actually changes the composite as each handle moves.
+    if let Some((name, params)) = crate::symmetry_ui::pending_ruler(app, idx)
+        && photocraft_doc::live_symmetry::any(&st.doc)
+    {
+        use std::hash::{Hash, Hasher};
+        let snapshot = st.doc.clone();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        name.hash(&mut h);
+        params.to_string().hash(&mut h);
+        let key = h.finish() | (1 << 58);
+        if let Some(doc) = memo_display(app, &snapshot, key, || photocraft_engine::symmetry_cmds::preview_live_ruler(&snapshot, &name, &params)) {
+            return (doc, key);
+        }
+    }
+    let st = &app.session.documents()[idx];
     if let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview)
         && app.session.active_index() == Some(idx)
         && pv.ready()

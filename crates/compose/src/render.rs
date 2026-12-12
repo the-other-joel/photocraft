@@ -456,6 +456,7 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
             curve_levels: true,
             doc: None,
             layer_keys: Default::default(),
+            live: Default::default(),
         },
         advanced::Scope::ROOT,
     );

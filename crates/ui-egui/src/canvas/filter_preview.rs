@@ -361,7 +361,9 @@ pub(super) fn ensure_adjust_proxy(app: &mut PhotocraftApp, idx: usize, zoom: f32
     if frame.stale || !gpu.has(key, size) {
         let doc = app.session.documents().get(idx)?.doc.clone();
         let (display, _) = canvas_display(app, &doc, None);
-        let r = gpu.refresh(key, &frame.doc, frame.damage, display.as_deref());
+        // Adjustment bounds on the source do not cover copies on other sides of a ruler.
+        let damage = frame.damage.filter(|_| !photocraft_doc::live_symmetry::any(&frame.doc));
+        let r = gpu.refresh(key, &frame.doc, damage, display.as_deref());
         app.perf.record(if r.kind.starts_with("gpu") { "gpu-adjust-proxy" } else { "adjust-proxy" }, r.px, r.composite_ms, r.upload_ms);
         if let Some(t) = r.gpu {
             app.perf.record_gpu(t);
@@ -394,6 +396,8 @@ pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f3
     }
     let fresh = matches!(&app.proxy, Some((d, r, kk, _)) if *d == doc_id && *r == revision && *kk == k);
     if !fresh {
+        // A changed ruler can move a live copy with the same adjustment settings.
+        app.proxy_uploaded = None;
         app.proxy = Some((doc_id, revision, k, std::sync::Arc::new(crate::proxy::proxy_document(&doc, k))));
     }
     let proxy = app.proxy.as_ref()?.3.clone();

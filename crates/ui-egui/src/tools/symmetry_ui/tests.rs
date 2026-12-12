@@ -111,3 +111,41 @@ fn menu_selects_all_modes_resets_positions_and_preserves_work_path_choice() {
     pick(&mut app, &ctx, SymmetryCommand::Off);
     assert!(preset(&app).is_none());
 }
+
+#[test]
+fn live_folder_follows_uncommitted_ruler_handles_and_box_then_restores_on_cancel() {
+    use craft::behavior::{EditEvent, GestureId, kurbo::Vec2};
+    let mut app = app();
+    let layer = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.session
+        .edit("Ink", |doc, _| {
+            doc.layer_mut(LayerId(layer)).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(10, 20, 14, 24), &[0., 0., 0., 1.]);
+            Ok(())
+        })
+        .unwrap();
+    let group = app.run("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
+    let ruler = app.run("paint.setSymmetry", json!({"mode":"vertical","center":[50,40],"owner":group,"history":true})).unwrap();
+    app.run("layer.liveSymmetry", json!({"layer":group,"ruler":ruler["path"]})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    let image = |doc: &Document| photocraft_compose::render(doc, doc.bounds());
+    let initial = image(&before);
+
+    open(&mut app);
+    let session = &mut app.ui.symmetry_transform.as_mut().unwrap().session;
+    let mut moved = session.original();
+    moved.center.x -= 10.;
+    session.apply(&EditEvent::update(GestureId::new(1), moved));
+    let shown = image(&crate::canvas::display_doc(&mut app, 0).0);
+    assert_eq!(shown.get(69, 21), initial.get(89, 21));
+    assert_ne!(shown.get(69, 21), initial.get(69, 21));
+    assert_ne!(shown.get(89, 21), initial.get(89, 21));
+    assert_eq!(app.session.active().unwrap().doc.paths, before.paths);
+    cancel(&mut app);
+    assert_eq!(image(&crate::canvas::display_doc(&mut app, 0).0), initial);
+
+    crate::transform_tool::begin_symmetry(&mut app).unwrap();
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(Vec2::new(-10., 0.)));
+    assert_eq!(image(&crate::canvas::display_doc(&mut app, 0).0), shown);
+    crate::transform_tool::commit(&mut app);
+    assert_eq!(image(&app.session.active().unwrap().doc), shown);
+}

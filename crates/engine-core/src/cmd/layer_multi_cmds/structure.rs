@@ -470,7 +470,7 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Op
         let mut above = ids.last().copied();
         let mut copies = Vec::new();
         let mut new_active = None;
-        for id in ids {
+        for &id in &ids {
             // Match the single-layer duplicate path: Background copies become
             // ordinary layers, while normal copies retain their original locks.
             let dup = crate::commands::layer_copy(doc, id, add_copy)?;
@@ -495,6 +495,7 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Op
             copy.name = name.to_string();
             typed = Some((*only, copy.name.clone()));
         }
+        crate::smart_cmds::copy_rulers(doc, &ids, &copies)?;
         let relink = if as_set { relink_copy_set } else { relink_copies };
         relink(doc, &copies)?;
         // The block can put a group's copy deeper than the group itself.
@@ -505,6 +506,7 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Op
         Ok((copies, a))
     })?;
     crate::artboard_cmds::follow_shift(s, shift);
+    crate::transform_cmds::owned_rulers::refresh(s);
     if let Some((id, name)) = typed {
         crate::type_cmds::note_typed_name(s, id, &name);
     }

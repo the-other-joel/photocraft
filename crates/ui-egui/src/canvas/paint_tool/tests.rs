@@ -547,3 +547,41 @@ fn painting_a_group_is_refused_at_the_press_with_a_message() {
     tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 10.0 }, M);
     assert_ne!(mask_at(&app, 15), before, "the stroke painted the group's mask");
 }
+
+#[test]
+fn live_folder_stroke_refreshes_distant_copy_during_drag_and_on_release() {
+    use photocraft_doc::{Layer, LiveSymmetry, NamedPath, Path, PathSymmetry, Subpath};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 512, "height": 80, "background": "transparent"})).unwrap();
+    app.session
+        .edit("Live folder", |doc, active| {
+            let child = doc.layers[0].clone();
+            *active = Some(child.id);
+            let mut folder = Layer::group("reflected", vec![child]);
+            folder.live_symmetry = Some(LiveSymmetry::default());
+            doc.layers[0] = folder;
+            doc.paths.push(NamedPath {
+                name: "middle".into(),
+                path: Path::new(vec![Subpath::polyline(&[(256., 0.), (256., 80.)])]),
+                psd_raw: None,
+                symmetry: Some(PathSymmetry { preset: Some("vertical".into()), active: true, ruler: None }),
+            });
+            Ok(())
+        })
+        .unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 8, "hardness": 1.0, "pressureSize": false}})).unwrap();
+    app.ui.tool = Tool::Brush;
+    let rev = app.session.documents()[0].revision;
+    tool_event(&mut app, ToolEvent::Down { x: 20., y: 40., pressure: 1.0 }, M);
+    let (shown, key) = display_doc(&mut app, 0);
+    let ink = photocraft_compose::render(&shown, shown.bounds());
+    assert!(ink.get(20, 40)[3] > 0.);
+    assert_eq!(ink.get(20, 40), ink.get(491, 40));
+    let damage = damage_since(&app, 0, (rev, 0), (rev, key), 0, (rev, None)).unwrap();
+    assert!(damage.contains(20, 40) && damage.contains(491, 40) && !damage.contains(20, 0));
+    tool_event(&mut app, ToolEvent::Up { x: 20., y: 40. }, M);
+    let st = app.session.active().unwrap();
+    let missed = damage_since(&app, 0, (rev, 0), (st.revision, 0), 0, (st.damage_from(), st.last_damage));
+    assert!(missed.is_none_or(|r| r.contains(491, 40)));
+    assert_eq!(photocraft_compose::render(&st.doc, st.doc.bounds()), ink);
+}

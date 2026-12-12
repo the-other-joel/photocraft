@@ -1,5 +1,6 @@
+use super::attached_rulers;
 use super::rendering::{refresh_or_fail, unapplied_filters};
-use super::source::{SourceImage, buffer_to_surface, cache_put, source_bytes, source_cache_key};
+use super::source::{SourceImage, authorized_source_bytes, buffer_to_surface, cache_put, source_cache_key};
 use super::{
     Affine, Arc, BlendMode, Document, EngineError, Homography, Layer, LayerContent, LayerId, PLACED_KEYS, Rect, Result, Session, Size, SmartContentsId,
     SmartObject, SmartSource, Surface, Value, encode_source, json, layer_param, other, source_box, translate_surface,
@@ -141,7 +142,7 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(other("the smart object's placement is not a usable transform"));
     }
     // The History state is plural, the entry is not (#18285).
-    s.edit("Reset Transforms", |doc, _| {
+    let result = s.edit("Reset Transforms", |doc, _| {
         // The Warp is part of what the reference takes back, so the re-render below starts from the
         // unwarped contents. How far a painted Smart Filter mask should follow a cleared warp is
         // unmeasured: here it follows the placement, as it does under Free Transform.
@@ -149,6 +150,7 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
             sm.warp = None;
         }
         crate::transform_cmds::transform_by_map(doc, id, &rel, None, Interp::Bicubic)?;
+        crate::transform_cmds::owned_rulers::transform(doc, &[id], &rel)?;
         // Required, not best-effort: `transform_by_map` re-renders too, but falls back to the old
         // pixels when that isn't possible. `Session::edit` runs this on a copy, so an `Err` here
         // records no step and leaves the document exactly as it was. The state is unchanged since
@@ -161,7 +163,9 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
             set_placement(sm, new);
         }
         Ok(json!({"layer": id.0, "transform": to.m}))
-    })
+    })?;
+    crate::transform_cmds::owned_rulers::refresh(s);
+    Ok(result)
 }
 
 /// Forget PSD placed-layer data that no longer describes the smart object (its source changed):
@@ -251,6 +255,8 @@ pub(crate) fn empty_layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
 fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) -> Result<Layer>) -> Result<Layer> {
     let background = doc.is_background(l.id);
     let mut inner = l.clone();
+    // The outer layer composites this branch once, after rendering its source.
+    inner.live_symmetry = None;
     inner.visible = true;
     inner.opacity = 1.0;
     inner.clipped = false;
@@ -265,6 +271,7 @@ fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) ->
     if background {
         out.name = "Layer 0".into();
     }
+    out.live_symmetry = l.live_symmetry.clone();
     out.visible = l.visible;
     out.opacity = l.opacity;
     out.blend = if l.blend == BlendMode::PassThrough { BlendMode::Normal } else { l.blend };
@@ -296,6 +303,7 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     let has_fx = layers.iter().any(|l| any_layer(l, &|x| x.effects.enabled && !x.effects.items.is_empty()));
     let region = layers.iter().map(|l| subtree_bounds(l, canvas)).fold(canvas, |a, b| a.union(&b)).inflate(if has_fx { 256 } else { 0 });
     sub.layers = layers.into();
+    attached_rulers::embed(doc, &mut sub)?;
 
     let buf = photocraft_compose::render(&sub, region);
     let w = region.width() as usize;
@@ -315,6 +323,10 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     cache.prune();
 
     sub.layers.iter_mut().for_each(|l| shift_layer(l, -b.x0, -b.y0));
+    if !sub.paths.is_empty() {
+        let shifts: Vec<_> = sub.layers.iter().map(|l| (l.id, -b.x0, -b.y0)).collect();
+        crate::transform_cmds::owned_rulers::translate(&mut sub, &shifts)?;
+    }
     sub.size = Size::new(b.width(), b.height());
     let bytes = encode_source(&sub)?;
     // The encoded native document is non-SVG; match the classified render/bounds path.
@@ -333,7 +345,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         None => crate::layer_multi_cmds::selected(s),
     };
     refuse_open_contents(s, &ids)?;
-    let new_id = s.edit("Convert to Smart Object", |doc, active| {
+    let (new_id, changed) = s.edit("Convert to Smart Object", |doc, active| {
         let ids = crate::layer_multi_cmds::top_level(doc, &ids);
         let top = *ids.last().ok_or_else(|| other("no layer selected"))?;
         let l = doc.layer(top).ok_or(EngineError::NoLayer(top))?;
@@ -344,6 +356,8 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             layers_to_smart(doc, &l.name, children)?
         };
         let new_id = so.id;
+        let outer = if ids.len() == 1 { attached_rulers::outer_owner(l) } else { None };
+        let changed = attached_rulers::finish_embed(doc, &ids, new_id, outer);
         // As with Group Layers, place the result in the top selected root's parent. Insert
         // before removal so paths shifting in other parents cannot discard unselected content.
         doc.insert_above(Some(top), so);
@@ -354,8 +368,9 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             retarget_layer_refs(doc, only, new_id);
         }
         *active = Some(new_id);
-        Ok(new_id)
+        Ok((new_id, changed))
     })?;
+    attached_rulers::refresh(s, changed);
     crate::layer_multi_cmds::reselect(s, vec![new_id], Some(new_id));
     Ok(json!({"layer": new_id.0}))
 }
@@ -397,26 +412,38 @@ fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId) {
 
 // ---------- contents ----------
 
+/// Give an embedded copy its own edit/save identity. Source bytes can stay
+/// shared until an edit replaces them. Never follow a file link implicitly.
+pub(crate) fn make_independent(layer: &mut Layer) -> Result<()> {
+    let LayerContent::Smart(sm) = &mut layer.content else { return Err(other("the layer is not a smart object")) };
+    if !matches!(sm.source, SmartSource::Embedded { .. }) {
+        return Err(other("Embed the linked source before making an independent copy."));
+    }
+    sm.contents_id = SmartContentsId::fresh();
+    detach_psd(layer);
+    Ok(())
+}
+
 pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    s.edit("New Smart Object via Copy", |doc, active| {
-        let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        let mut copy = src.duplicate();
-        copy.name = doc.copy_name(&src.name);
-        if let LayerContent::Smart(sm) = &mut copy.content {
-            // Independent contents: resolve to embedded bytes and drop the shared PSD uuid.
-            sm.contents_id = SmartContentsId::fresh();
-            if let Some((file_name, bytes)) = source_bytes(&doc.metadata, &sm.source) {
-                sm.source = SmartSource::Embedded { file_name, bytes };
-            }
-        } else {
-            return Err(other("the layer is not a smart object"));
-        }
-        detach_psd(&mut copy);
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    let mut copy = src.duplicate();
+    copy.name = doc.copy_name(&src.name);
+    if let LayerContent::Smart(sm) = &mut copy.content {
+        let (file_name, bytes) = authorized_source_bytes(s, "layer.smartObjects.newSmartObjectViaCopy", &doc.metadata, &sm.source)?
+            .ok_or_else(|| other("the smart object's contents are unavailable (missing linked file?)"))?;
+        sm.source = SmartSource::Embedded { file_name, bytes };
+    }
+    super::make_independent(&mut copy)?;
+    let result = s.edit("New Smart Object via Copy", |doc, active| {
         let new_id = doc.insert_above(Some(id), copy);
+        super::copy_rulers(doc, &[id], &[new_id])?;
         *active = Some(new_id);
         Ok(json!({"layer": new_id.0}))
-    })
+    })?;
+    crate::transform_cmds::owned_rulers::refresh(s);
+    Ok(result)
 }
 
 #[cfg(test)]

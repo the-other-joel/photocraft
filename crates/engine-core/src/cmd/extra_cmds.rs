@@ -955,6 +955,9 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
         "smart" => {
             s.coalesce_request = Some(key.to_string());
             let r = s.edit("Rasterize Smart Object", |doc, _| {
+                if doc.layer(id).is_some_and(|layer| layer.live_symmetry.is_some()) {
+                    return Err(EngineError::Other("Convert reflections to layers or turn off live symmetry before rasterizing".into()));
+                }
                 let snapshot = doc.clone();
                 let mut snap = doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?;
                 if matches!(snap.content, LayerContent::Smart(ref sm) if sm.cache.is_none()) {

@@ -52,6 +52,8 @@ struct Run {
     box_rect: Option<[f64; 4]>,
     /// The baseline origin and fractional glyph edges for a single moving point-type layer.
     type_guides: Option<PointTypeGuides>,
+    /// A reflection of an externally fixed ruler reverses the drag normal.
+    reflection: Option<photocraft_doc::live_symmetry::Placement>,
     /// The whole-pixel offset so far, as a vector.
     delta: [f64; 2],
     /// The same offset as the release commits it.
@@ -77,6 +79,7 @@ impl Run {
             start,
             box_rect: None,
             type_guides: None,
+            reflection: None,
             delta: [0.0; 2],
             offset: (0, 0),
             moved: false,
@@ -354,7 +357,23 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     crate::move_mods::begin(app, mods.alt);
     let mut run = Run::plain(Kind::Layers, p);
     run.gesture = Some(gesture);
-    run.box_rect = moving_box(app, false);
+    run.reflection = app.session.active().and_then(|st| {
+        let id = st.active_layer?;
+        if st.selected_layers().len() > 1 {
+            return None;
+        }
+        let layer = st.doc.layer(id)?;
+        let hit = photocraft_compose::live_instance_at(&st.doc, layer, p[0].floor() as i32, p[1].floor() as i32)?;
+        if hit == 0 {
+            return None;
+        }
+        photocraft_engine::symmetry_cmds::instance_map(&st.doc, id, hit).ok()
+    });
+    // Source bounds are in another part of the document, so snapping
+    // those bounds would pull the pointer away from the picked copy.
+    if run.reflection.is_none() {
+        run.box_rect = moving_box(app, false);
+    }
     run.type_guides = moving_type_guides(app);
     run.picked = picked;
     (ToolAction::Claimed, Some(run))
@@ -526,6 +545,13 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
         return;
     }
     let mut delta = gesture.value().delta;
+    if let Some(place) = &run.reflection
+        && let Some(st) = app.session.active()
+        && let Some(id) = st.active_layer
+        && let Ok(source) = photocraft_engine::symmetry_cmds::source_transform(&st.doc, id, place, photocraft_geom::Affine::translate(delta.x, delta.y))
+    {
+        delta = kurbo::Vec2::new(source.m[4], source.m[5]);
+    }
     if let Some(guides) = &run.type_guides {
         delta += snap_moving_type(app, cx, guides, run.box_rect, delta, pointer.mods);
     } else if let Some(b) = run.box_rect {
@@ -580,6 +606,22 @@ impl CanvasTool for MoveRun<'_> {
             let edited = self.scope.with_app(|app| {
                 if app.ui.tool != Tool::Move || app.ui.transform.is_some() {
                     return false;
+                }
+                // A reflected Smart Object opens exactly the source shown by
+                // the layer thumbnail. Never edit a flattened canvas copy.
+                if let Some(id) = app.session.active().and_then(|st| {
+                    if !photocraft_doc::live_symmetry::any(&st.doc) {
+                        return None;
+                    }
+                    let id = photocraft_engine::pick_cmds::layers_at(&st.doc, at.x.floor() as i32, at.y.floor() as i32).into_iter().next()?;
+                    let layer = st.doc.layer(id)?;
+                    (layer.live_symmetry.is_some() && matches!(layer.content, photocraft_doc::LayerContent::Smart(_))).then_some(id)
+                }) {
+                    if let Err(e) = app.run("layer.smartObjects.editContents", json!({"layer":id.0})) {
+                        app.ui.status = e;
+                        app.ui.status_error = true;
+                    }
+                    return true;
                 }
                 let ctx = app.ctx().clone();
                 crate::type_tool::edit_at(app, &ctx, at.x, at.y)

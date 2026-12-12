@@ -82,7 +82,8 @@ fn stack_supported(layers: &[Layer], depth: u32) -> bool {
 
 /// What every natively composited layer needs, whatever its content.
 fn plain(l: &Layer) -> bool {
-    l.opacity.is_finite()
+    l.live_symmetry.is_none()
+        && l.opacity.is_finite()
         && l.fill_opacity.is_finite()
         && !super::effects::has_effects(l)
         && l.advanced.knockout == Knockout::None

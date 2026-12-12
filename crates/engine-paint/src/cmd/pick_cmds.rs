@@ -34,6 +34,15 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool) -> Vec<LayerId>
     }
     let rows = doc.walk();
     let mut out = Vec::new();
+    let mut instances = std::collections::HashMap::new();
+    let mut live_hit = |layer: &photocraft_doc::Layer| {
+        layer.live_symmetry.as_ref()?;
+        *instances.entry(layer.id).or_insert_with(|| {
+            photocraft_doc::live_symmetry::placements(doc, layer.id)
+                .is_ok_and(|p| !p.is_empty())
+                .then(|| photocraft_compose::live_instance_at(doc, layer, x, y))
+        })
+    };
     for (path, _, l) in rows.iter().rev() {
         // The layer and every enclosing group must be visible.
         if !(1..=path.len()).all(|n| doc.layer_at(&path[..n]).is_some_and(|a| a.visible)) {
@@ -49,6 +58,19 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool) -> Vec<LayerId>
         }
         if l.artboard().is_some() {
             out.push(l.id);
+            continue;
+        }
+        // On the original side of a live folder its children are still
+        // editable. On a reflected side only the enclosing owner is hit.
+        if (1..path.len()).any(|n| doc.layer_at(&path[..n]).and_then(&mut live_hit).is_some_and(|hit| hit != Some(0))) {
+            continue;
+        }
+        if let Some(hit) = live_hit(l) {
+            if let Some(index) = hit
+                && (index > 0 || l.children().is_none())
+            {
+                out.push(l.id);
+            }
             continue;
         }
         if matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_)) {
@@ -187,6 +209,9 @@ fn pick(s: &mut Session, p: &Value) -> Result<Value> {
         if !keeps {
             s.execute("layer.select", json!({"layer": target.0, "mode": mode}))?;
         }
+    }
+    if let Some(instance) = doc.layer(target).and_then(|l| photocraft_compose::live_instance_at(&doc, l, x, y)).filter(|&n| n > 0) {
+        return Ok(json!({"layer":target.0,"instance":instance}));
     }
     Ok(json!({ "layer": target.0 }))
 }

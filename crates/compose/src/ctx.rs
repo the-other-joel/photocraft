@@ -61,6 +61,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) doc: Option<&'a Document>,
     /// Effect-map identities of this render's document layers (see [`LayerKeys`]).
     pub(crate) layer_keys: LayerKeys,
+    /// Resolved from the document even for isolated renders without a knockout backdrop.
+    pub(crate) live: super::live_symmetry::LiveCopies<'a>,
     /// Whether 8-bit RGB Curves put each channel's output on a whole level
     /// ([`adjust::tone_luts_depth_in`]); false for the split route's CMYK stand-ins.
     pub(crate) curve_levels: bool,
@@ -102,6 +104,7 @@ impl LayerKeys {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         layer_identity(layer, &mut h, &mut |_| {});
         texture_identity(layer, cx, &mut h, &mut |_| {});
+        cx.live.hash_inputs(layer, &mut h);
         h.finish()
     }
 }
@@ -135,6 +138,7 @@ impl<'a> Ctx<'a> {
             fx_clip: Default::default(),
             fx_over_budget: fx_over_budget(&doc.layers, doc.bounds()),
             layer_keys: Default::default(),
+            live: super::live_symmetry::LiveCopies::new(doc),
             tone_luts: prepare_tones(&doc.layers, 0),
             curve_levels: true,
         }

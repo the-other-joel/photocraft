@@ -201,6 +201,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
     };
     LayerM {
         id: l.id.0,
+        live_symmetry: l.live_symmetry.clone(),
         name: l.name.clone(),
         visible: l.visible,
         locks: l.locks,
@@ -613,6 +614,7 @@ impl Loader<'_> {
         }
         Ok(Layer {
             id: self.id(m.id),
+            live_symmetry: m.live_symmetry.clone(),
             name: m.name.clone(),
             visible: m.visible,
             locks: m.locks,

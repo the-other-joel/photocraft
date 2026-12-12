@@ -25,6 +25,10 @@ fn saved(app: &PhotocraftApp) -> Value {
     serde_json::to_value(&app.ui.docking).unwrap()
 }
 
+fn rulers_with_layers(app: &PhotocraftApp) -> bool {
+    group_members(app.ui.docking.layout(), &SYMMETRY_RULERS.to_owned()).iter().any(|id| id == "layers")
+}
+
 #[test]
 fn symmetry_rulers_upgrade_recovers_the_old_float_without_replacing_the_workspace() {
     let mut previous = app();
@@ -65,10 +69,10 @@ fn symmetry_rulers_can_reveal_a_lost_float_or_a_collapsed_tab() {
 }
 
 #[test]
-fn symmetry_rulers_button_shows_the_tab_and_returns_to_layers() {
-    use egui::accesskit::{Role, Toggled};
+fn symmetry_rulers_toggle_from_window_while_the_paint_bar_keeps_its_preset_menu() {
+    use egui::accesskit::Role;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    use egui_kittest::kittest::Queryable as _;
 
     let mut session = photocraft_engine::Session::new();
     session.execute("file.new", json!({"width":100,"height":80})).unwrap();
@@ -76,22 +80,29 @@ fn symmetry_rulers_button_shows_the_tab_and_returns_to_layers() {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default())
     });
-    crate::tool_memory::select(h.state_mut(), crate::state::Tool::Brush);
-    h.run_steps(8);
-    let label = "Toggle the Symmetry Rulers panel";
+    use crate::state::Tool;
+    for tool in [Tool::Pencil, Tool::Eraser, Tool::Brush] {
+        crate::tool_memory::select(h.state_mut(), tool);
+        h.run_steps(8);
+        assert!(h.query_by_label("Set painting symmetry options").is_some());
+        assert!(h.query_by_label("Toggle the Symmetry Rulers panel").is_none());
+    }
     assert!(is_front(h.state(), "layers") && rulers_with_layers(h.state()));
-    assert_eq!(h.get_by_role_and_label(Role::Button, label).accesskit_node().toggled(), Some(Toggled::False));
-    h.get_by_role_and_label(Role::Button, label).focus();
-    h.run_steps(2);
-    h.key_press(egui::Key::Space);
+    h.get_by_label("Set painting symmetry options").click();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Vertical").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(is_front(h.state(), "layers"));
+
+    invoke(h.state_mut(), "window.panel.symmetryRulers", json!({})).unwrap();
     h.run_steps(5);
     assert!(rulers_in_front(h.state()));
     assert!(h.query_by_role_and_label(Role::Button, "Add vertical ruler").is_some());
-    assert_eq!(h.get_by_role_and_label(Role::Button, label).accesskit_node().toggled(), Some(Toggled::True));
-    h.get_by_role_and_label(Role::Button, label).click();
+    invoke(h.state_mut(), "window.panel.symmetryRulers", json!({})).unwrap();
     h.run_steps(5);
-    assert!(is_front(h.state(), "layers") && rulers_with_layers(h.state()));
-    assert_eq!(h.get_by_role_and_label(Role::Button, label).accesskit_node().toggled(), Some(Toggled::False));
+    assert!(!is_shown(h.state(), SYMMETRY_RULERS));
+    assert!(h.query_by_label("Set painting symmetry options").is_some());
 }
 
 fn floating(app: &PhotocraftApp, panel: &str) -> bool {

@@ -78,14 +78,10 @@ pub(crate) fn is_front(app: &PhotocraftApp, id: &str) -> bool {
 /// The panel that is a transient window: a fresh launch closes it, and a toggle that finds it in front closes it.
 const TRANSIENT_PANEL: &str = "brushSettings";
 
-/// The toolbar indicates a visible docked tab. A floating window can be on a disconnected display.
-pub(crate) fn rulers_in_front(app: &PhotocraftApp) -> bool {
+/// A floating window can be on a disconnected display. The Window command
+/// brings the panel back to the dock in that case.
+fn rulers_in_front(app: &PhotocraftApp) -> bool {
     is_front(app, SYMMETRY_RULERS) && !matches!(app.ui.docking.layout().place(&SYMMETRY_RULERS.to_owned()), Some(PanelPlace::Floating { .. }))
-}
-
-/// The ruler shortcut can return to Layers without closing the ruler tab or moving other groups.
-pub(crate) fn rulers_with_layers(app: &PhotocraftApp) -> bool {
-    group_members(app.ui.docking.layout(), &SYMMETRY_RULERS.to_owned()).iter().any(|id| id == "layers")
 }
 
 /// Skip floating anchors: even Layers can be in a window outside the visible desktop.

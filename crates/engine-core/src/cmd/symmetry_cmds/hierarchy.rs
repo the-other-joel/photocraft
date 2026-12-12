@@ -71,30 +71,7 @@ pub(super) fn settings(path: &NamedPath) -> Option<&RulerSettings> {
     path.symmetry.as_ref()?.ruler.as_ref()
 }
 
-/// Inheritance follows the layer tree, so moving a layer between folders never
-/// needs to rewrite an automatic link. Manually chosen links survive the move.
-pub fn ruler_parent(doc: &Document, name: &str) -> Option<String> {
-    let own = settings(doc.paths.iter().find(|p| p.name == name)?)?;
-    match &own.parent {
-        RulerParent::Independent | RulerParent::IgnoreInherited => None,
-        RulerParent::Explicit(target) => Some(target.clone()),
-        RulerParent::Auto => {
-            let mut path = doc.path_of(own.owner?)?;
-            path.pop();
-            while !path.is_empty() {
-                let id = doc.layer_at(&path)?.id;
-                // A replaced mirror is still a saved path. Prefer the first active mirror
-                // in this folder, keeping the link when all of its mirrors are paused.
-                let mut candidates = doc.paths.iter().filter(|p| settings(p).is_some_and(|r| r.owner == Some(id) && r.scope != RulerScope::Layer));
-                if let Some(p) = candidates.clone().find(|p| p.symmetry.as_ref().is_some_and(|s| s.active)).or_else(|| candidates.next()) {
-                    return Some(p.name.clone());
-                }
-                path.pop();
-            }
-            None
-        }
-    }
-}
+pub use photocraft_doc::live_symmetry::ruler_parent;
 
 /// Depth of the owner for this target, or None when the target is out of scope.
 fn depth(doc: &Document, path: &NamedPath, target: Option<LayerId>) -> Option<usize> {
@@ -286,7 +263,15 @@ pub fn resolve_stroke(st: &DocState, layer: Option<LayerId>, point: [f64; 2]) ->
     if sym.bound_path().is_none() || !sym.preset().is_some_and(|p| rulers::straight(p.mode)) {
         return Ok(Some(StrokeSymmetry::Plain(sym.clone())));
     }
-    let axes = axes(st, layer);
+    let mut axes = axes(st, layer);
+    // A live ancestor mirrors the complete composite. Do not burn those same
+    // reflections into the ink or the owner's final mask a second time.
+    if let Some(id) = layer {
+        photocraft_doc::live_symmetry::walk_live(&st.doc, id, |_, chain, _| {
+            axes.retain(|axis| !chain.iter().any(|p| p.name == axis.name));
+        })
+        .map_err(EngineError::Other)?;
+    }
     let mut branches: Vec<Branch<'_>> = Vec::new();
     for leaf in &axes {
         match &options.branch {

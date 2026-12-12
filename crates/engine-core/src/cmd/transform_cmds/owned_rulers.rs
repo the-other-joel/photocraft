@@ -33,7 +33,7 @@ fn mapped(named: &NamedPath, h: &Homography) -> Result<(Path, Option<PresetSymme
     Ok((path, after))
 }
 
-fn replace(named: &mut NamedPath, h: &Homography) -> Result<()> {
+pub(crate) fn replace(named: &mut NamedPath, h: &Homography) -> Result<()> {
     named.path = mapped(named, h)?.0;
     named.psd_raw = None;
     Ok(())
@@ -44,7 +44,7 @@ fn whole(doc: &Document, id: LayerId) -> bool {
     doc.selection.is_none() || doc.layer(id).is_some_and(moves_whole)
 }
 
-pub(super) fn transform(doc: &mut Document, ids: &[LayerId], h: &Homography) -> Result<()> {
+pub(crate) fn transform(doc: &mut Document, ids: &[LayerId], h: &Homography) -> Result<()> {
     if !doc.paths.iter().any(|p| owner(p).is_some()) {
         return Ok(());
     }

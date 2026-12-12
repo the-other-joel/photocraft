@@ -10,17 +10,23 @@ use std::sync::Arc;
 use craft_cms::Intent;
 use photocraft_algo::transform::Interp;
 use photocraft_color::BlendMode;
-use photocraft_doc::{Document, Group, Knockout, Layer, LayerContent, LayerId, Metadata, Pattern, SmartObject, SmartSource};
+use photocraft_doc::{Document, Group, Knockout, Layer, LayerContent, LayerId, Metadata, NamedPath, Pattern, SmartObject, SmartSource};
 use serde_json::{Value, json};
 
-use super::{authorize_source, authorized_source_bytes, decode_source, detach_psd, other, placement, shift_layer, smart};
+use super::{attached_rulers, authorize_source, authorized_source_bytes, decode_source, detach_psd, other, placement, shift_layer, smart};
 use crate::commands::layer_param;
 use crate::{EngineError, Result, Session};
+
+struct Contents {
+    layers: Vec<Layer>,
+    patterns: Vec<Pattern>,
+    rulers: Vec<NamedPath>,
+}
 
 /// The smart object's contents as layers in `doc`'s colour model, profile and depth, still in
 /// source pixel coordinates, with the contents' patterns that `doc` lacks (pattern fills and
 /// effects reference them by id). A Background becomes a normal layer (it can't sit above others).
-fn contents(s: &Session, doc: &Document, sm: &SmartObject, intent: Intent, bpc: bool) -> Result<(Vec<Layer>, Vec<Pattern>)> {
+fn contents(s: &Session, doc: &Document, sm: &SmartObject, intent: Intent, bpc: bool) -> Result<Contents> {
     let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.convertToLayers", &doc.metadata, &sm.source)?
         .ok_or_else(|| other("the smart object's contents are unavailable (missing linked file?)"))?;
     let mut src = decode_source(&name, &bytes)?;
@@ -47,7 +53,8 @@ fn contents(s: &Session, doc: &Document, sm: &SmartObject, intent: Intent, bpc: 
         embed_nested(&src.metadata, l);
     }
     let patterns = std::mem::take(&mut src.patterns).into_iter().filter(|p| !doc.patterns.iter().any(|d| d.id == p.id)).collect();
-    Ok((layers, patterns))
+    let rulers = src.paths.into_iter().filter(photocraft_doc::live_symmetry::straight).collect();
+    Ok(Contents { layers, patterns, rulers })
 }
 
 /// Nested PSD placed layers find their files in the contents' own global blocks, which stay
@@ -140,7 +147,8 @@ fn released(l: &mut Layer, f: impl FnOnce(&mut Layer) -> Result<()>) -> Result<(
 /// beneath it (alone in the smart object, it lands on transparency; a knockout there stops at
 /// the smart object's bottom instead of punching through to the Background, #9753).
 fn foldable(so: &Layer, c: &Layer) -> bool {
-    so.mask.is_none()
+    so.live_symmetry.is_none()
+        && so.mask.is_none()
         && so.vector_mask.is_none()
         && (!so.effects.enabled || so.effects.items.is_empty())
         && so.fill_opacity >= 1.0
@@ -187,18 +195,21 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &st.doc;
     let so = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     let sm = smart(doc, id)?;
-    let (mut layers, patterns) = contents(s, doc, sm, intent, bpc)?;
+    let Contents { mut layers, patterns, rulers } = contents(s, doc, sm, intent, bpc)?;
     place(s, doc, sm, &mut layers)?;
     let discarded = sm.smart_filters.len();
+    let roots: Vec<_> = layers.iter().map(|l| l.id).collect();
+    let h = placement(sm);
     let out = unpacked(so, layers);
     let (new_id, group) = (out.id, out.is_group());
-    s.edit("Convert Smart Object to Layers", |doc, active| {
+    let changed = s.edit("Convert Smart Object to Layers", |doc, active| {
         let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
         *doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))? = out;
         doc.patterns.extend(patterns);
         *active = Some(new_id);
-        Ok(())
+        attached_rulers::unpack(doc, id, new_id, group, &roots, rulers, &h)
     })?;
+    attached_rulers::refresh(s, changed);
     Ok(json!({"layer": new_id.0, "group": group, "discardedSmartFilters": discarded}))
 }
 

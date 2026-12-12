@@ -5,7 +5,7 @@ use super::{
 };
 
 // Keep the live brush within the maximum pass count already used by a ten-axis mandala.
-pub(super) const MAX_RULERS: usize = 19;
+pub(crate) const MAX_RULERS: usize = 19;
 
 /// One whole-line reflection, identified by the same name as its row in Paths.
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]

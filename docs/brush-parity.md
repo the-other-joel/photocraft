@@ -92,14 +92,14 @@ tablets against Photoshop side by side.
 | From a path (Make Symmetry Path) | done |
 | Independent straight rulers in the Paths panel | available with Brush, Pencil and Eraser |
 | Layer and folder mirrors in Symmetry Rulers | hierarchical raster painting with Brush, Pencil and Eraser |
+| [Live symmetry on folders and Smart Objects](symmetry-rulers.md#live-symmetry-on-folders-and-smart-objects) | optional reflections of existing artwork and future edits |
 | Wavy, Circle, Spiral, Parallel Lines, Radial, Mandala | missing (#2659 was closed after the existing symmetry control became available in every theme, #2704) |
 
 ### Painting with nested rulers
 
-Open **Symmetry Rulers** beside **Layers**, **Channels** and **Paths**. The
-ruler button beside the brush symmetry menu brings that tab to the front.
-Press it again to return to Layers when the two tabs share a group.
-**Window > Symmetry Rulers** can also bring a hidden tab back into view.
+Choose **Window > Symmetry Rulers** to show or hide the panel. By default
+it docks beside **Layers**, **Channels** and **Paths**. The butterfly menu
+in the brush options bar controls painting symmetry.
 
 1. In Layers, right-click a folder and choose **Add Ruler > Vertical**.
    Position the line in the center of the drawing and press Enter.
@@ -116,9 +116,12 @@ paint tool active, choosing Vertical, Horizontal or Diagonal from the butterfly
 menu attaches a ruler to the selected layer or folder. To create a ruler that
 applies everywhere, choose **Add to > Entire document** in Symmetry Rulers.
 
-The thumbnail corner shows a ruler for a direct attachment or a mirror for
-an inherited ruler. Use the button at the right of the row to open the
-hierarchy. Shift-click that button to toggle a single attached ruler.
+The right end of each affected row shows one icon. A ruler means a direct
+attachment and a butterfly means inherited or live symmetry. Hover over
+the icon for the ruler name, status and live reflection count. Click it to
+open the hierarchy. Shift-click the ruler to toggle a single attached
+ruler on a row with live symmetry off.
+
 Existing document-wide rulers stay unattached. To reuse two such lines, select
 the center line in Symmetry Rulers and set **Owner** to the folder. Select
 the other line, set **Owner** to the paint layer and choose **Parent > Automatic**.
@@ -133,13 +136,20 @@ Use **Visible** to hide the guide and **Active** to change painting.
 **Nearest branch** picks the closest child or reflected child at pen-down and
 keeps it until release. Choose a specific ruler for just its branch, or **All
 branches** for sibling details. **Suspend** can pause parent, local or all
-reflections without editing the document. These choices reset when reopening.
+painting reflections without editing the document. These choices reset when
+reopening. Live reflections stay visible while painting symmetry is suspended.
 
 Moving or transforming a whole layer or folder carries its rulers, including
 those on its descendants. A selection-only edit leaves the guides in place.
 Moving a ruler itself changes future strokes. Use **Follow parent position**
 and **Follow parent rotation** to control whether child guides move with it.
 Normal masks can hide any copy. Save as `.pcraft` to retain the hierarchy.
+
+To mirror a folder's existing artwork, right-click the folder in **Layers** and
+choose **Live Symmetry > Enable Live Symmetry**. The brush preview includes
+the live reflections. The brush skips those axes when writing pixels so the
+folder can reflect the result once. See [Live symmetry on folders and Smart
+Objects](symmetry-rulers.md#live-symmetry-on-folders-and-smart-objects).
 
 Up to 19 rulers can be active. Each stroke supports 19 distinct reflected
 passes in addition to the original. Four nested mirrors can produce 16 marks.

@@ -18,14 +18,13 @@ use serde_json::{Value, json};
 use crate::{PhotocraftApp, symmetry_ui};
 
 mod indicators;
+mod live;
 mod tree;
 pub(super) use indicators::Indicators;
 #[cfg(test)]
 mod tests;
 
-fn is_straight(path: &NamedPath) -> bool {
-    matches!(path.symmetry.as_ref().and_then(|s| s.preset.as_deref()), Some("vertical" | "horizontal" | "diagonal"))
-}
+use photocraft_doc::live_symmetry::straight as is_straight;
 
 fn settings(path: &NamedPath) -> RulerSettings {
     path.symmetry.as_ref().and_then(|s| s.ruler.clone()).unwrap_or_else(|| RulerSettings { parent: RulerParent::Independent, ..Default::default() })
@@ -38,6 +37,8 @@ enum Action {
     Transform(String),
     Configure(String, Value),
     Options(Value),
+    Live(Value),
+    Expand(Value),
     Remove(String),
 }
 
@@ -49,8 +50,12 @@ fn select_paint_tool(app: &mut PhotocraftApp) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn can_edit(app: &PhotocraftApp) -> bool {
+    symmetry_ui::can_edit(app) && app.ui.symmetry_transform.is_none()
+}
+
 pub(super) fn can_add(app: &PhotocraftApp) -> bool {
-    symmetry_ui::can_edit(app) && app.ui.symmetry_transform.is_none() && app.session.active().is_some_and(|st| st.symmetry.is_none() || can_extend_rulers(st))
+    can_edit(app) && app.session.active().is_some_and(|st| st.symmetry.is_none() || can_extend_rulers(st))
 }
 
 /// Both Layers menus use the actual row as the owner, even if another row was active.
@@ -88,6 +93,12 @@ fn apply(app: &mut PhotocraftApp, action: Action) -> Result<(), String> {
         }
         Action::Options(params) => {
             app.run("paint.rulerOptions", params)?;
+        }
+        Action::Live(params) => {
+            app.run("layer.liveSymmetry", params)?;
+        }
+        Action::Expand(params) => {
+            app.run("layer.expandSymmetry", params)?;
         }
         Action::Remove(name) => {
             app.run("path.delete", json!({"name":name}))?;
@@ -244,7 +255,7 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Text::new(tl!("No document")).show(ui);
         return;
     };
-    let busy = !symmetry_ui::can_edit(app) || app.ui.symmetry_transform.is_some();
+    let busy = !can_edit(app);
     let mut action = None;
     let doc = &st.doc;
     let can_add = st.symmetry.is_none() || can_extend_rulers(st);
@@ -296,6 +307,9 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             if symmetry_ui::in_box(app) {
                 Text::new(tl!("Press Enter to apply the transform or Esc to cancel.")).show(ui);
+            }
+            if let Some(layer) = layer.filter(|l| photocraft_doc::live_symmetry::supported(l)) {
+                live::show(ui, doc, layer, &mut action);
             }
             if let Some((path, subtree)) = tree::show(ui, doc, app.ui.selected_path.as_deref(), st.active_layer, &mut action) {
                 properties(ui, doc, path, &subtree, is_symmetry_of(st.symmetry.as_ref(), path), &mut action);

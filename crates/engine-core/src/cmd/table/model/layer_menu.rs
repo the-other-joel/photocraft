@@ -123,10 +123,12 @@ fn duplication() -> Vec<CommandSpec> {
                 if !in_place {
                     shift = crate::artboard_cmds::place_copy(doc, nid)?;
                 }
+                crate::smart_cmds::copy_rulers(doc, &[id], &[nid])?;
                 *active = Some(nid);
                 Ok(nid)
             })?;
             crate::artboard_cmds::follow_shift(s, shift);
+            crate::transform_cmds::owned_rulers::refresh(s);
             if let Some(name) = typed {
                 crate::type_cmds::note_typed_name(s, nid, &name);
             }

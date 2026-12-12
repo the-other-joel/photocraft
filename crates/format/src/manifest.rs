@@ -218,6 +218,8 @@ pub struct FillCacheM {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LayerM {
     pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_symmetry: Option<photocraft_doc::LiveSymmetry>,
     pub name: String,
     pub visible: bool,
     pub locks: Locks,

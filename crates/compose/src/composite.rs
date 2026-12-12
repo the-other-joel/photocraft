@@ -352,6 +352,9 @@ fn composite_artboard_with<A: BufferAlloc>(
 
 /// The surface `render_content` reads `layer`'s pixels from, when that is all it draws.
 pub(crate) fn pixel_surface(layer: &Layer) -> Option<&Surface> {
+    if layer.live_symmetry.is_some() {
+        return None;
+    }
     if matches!(layer.content, LayerContent::Group(_) | LayerContent::Fill(_) | LayerContent::Adjustment(_)) {
         return None;
     }
@@ -424,6 +427,8 @@ fn composite_layer_plain_with<A: BufferAlloc>(
     if let LayerContent::Group(g) = &layer.content
         && layer.frame.is_none()
         && layer.blend == BlendMode::PassThrough
+        // A live folder mirrors an isolated composite, never pixels from its backdrop.
+        && cx.live.for_layer(layer).is_empty()
         && layer.fill_opacity >= 1.0
         && !effects::has_effects(layer)
         && !clip_base_adjusts
@@ -560,8 +565,7 @@ fn composite_layer_plain_with<A: BufferAlloc>(
         recycle_mask(mask);
         return Ok(());
     }
-    if !matches!(layer.content, LayerContent::Group(_) | LayerContent::Fill(_) | LayerContent::Adjustment(_))
-        && let Some(s) = layer.surface()
+    if let Some(s) = pixel_surface(layer)
         && layer.blend == BlendMode::Normal
         && opacity >= 1.0
         && !clipped.iter().any(|c| c.visible)

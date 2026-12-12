@@ -51,6 +51,7 @@ mod content;
 mod ctx;
 mod extents;
 mod fx_cache;
+mod live_symmetry;
 mod prefix;
 mod reduced;
 mod render;
@@ -81,6 +82,7 @@ pub use fx_cache::{
 };
 #[cfg(test)]
 use fx_cache::{effect_maps, effect_region, fx_region_bytes};
+pub use live_symmetry::{live_instance_at, live_stroke_damage};
 pub use prefix::{PREFIX_CACHE_BYTES, PrefixCache};
 pub use reduced::{
     PROXY_THUMBNAIL_PIXELS, render_reduced, render_reduced_by, render_reduced_damage, render_reduced_rect, thumbnail, thumbnail_buffer, thumbnail_proxy,

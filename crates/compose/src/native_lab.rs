@@ -57,6 +57,9 @@ fn collect<'a>(layers: &'a [Layer], depth: SampleType, adjustments: bool, items:
         return None;
     }
     for layer in layers.iter().filter(|l| l.visible) {
+        if layer.live_symmetry.is_some() {
+            return None;
+        }
         let alpha = (layer.opacity * layer.fill_opacity).clamp(0.0, 1.0);
         let mask = layer.mask.as_ref().filter(|m| m.enabled);
         let item = match &layer.content {

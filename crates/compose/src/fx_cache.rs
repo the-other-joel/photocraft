@@ -381,7 +381,7 @@ fn count_entry(c: &mut FxCache, e: &FxEntry) {
 /// (it tiles from the canvas origin).
 fn move_key(layer: &Layer, region: Rect, clipped: bool, cx: &Ctx) -> Option<u64> {
     use std::hash::{Hash, Hasher};
-    if clipped || region.is_empty() || !effects::maps_are_local(layer) {
+    if layer.live_symmetry.is_some() || clipped || region.is_empty() || !effects::maps_are_local(layer) {
         return None;
     }
     if matches!(layer.content, LayerContent::Group(_) | LayerContent::Fill(_) | LayerContent::Adjustment(_)) {

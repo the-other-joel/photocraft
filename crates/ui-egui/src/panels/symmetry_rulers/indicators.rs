@@ -1,19 +1,100 @@
-//! The thumbnail marks and their accessible buttons on the Layers panel.
-use craft::behavior::IconId;
+//! A single native icon at the end of a row that uses symmetry.
+use craft::behavior::{IconId, Input, Metrics, Proposal, Sense};
 use craft::ui::buttons::IconButton;
-use craft::ui::contract::Props as _;
-use craft::ui::list::ThumbTarget;
-use craft::ui::primitives::{IconSpec, paint_icon};
-use craft::ui::runtime::{env::Env, inspect::Recorded};
-use craft::ui::style::DataColor;
-use egui::{IdMap, Rect, Ui, Vec2, pos2};
-use photocraft_doc::{Document, LayerId, NamedPath, RulerScope};
+use craft::ui::contract::{Common, Component, Cx, MeasureCx, NoValue, Outcome, PaintUi, Props, Role};
+use craft::ui::primitives::IconSpec;
+use craft::ui::style::{ComponentStyle, GlyphRole, StyleColor, StyleCx};
+use egui::{Response, Vec2};
+use photocraft_doc::{Document, LayerId, NamedPath, RulerScope, live_symmetry};
 use std::collections::HashMap;
 
-use super::{Action, PhotocraftApp, apply, is_straight, json, report};
+use super::{Action, PhotocraftApp, apply, is_straight, json, live, report};
 
 const ATTACHED: &str = "ruler";
-const INHERITED: &str = "symmetry_vertical";
+const MIRROR: &str = "painting_symmetry";
+
+struct Indicator {
+    icon: &'static str,
+    label: String,
+    tip: String,
+    state: String,
+}
+
+impl Indicator {
+    // The layer owns selection. Selecting the button itself would add a second
+    // background and report a toggle to accessibility clients.
+    fn button(&self, selected: bool, style: &RulerSlotStyle) -> IconButton<'static> {
+        let mut icon = IconSpec::svg(IconId::new(self.icon));
+        if selected {
+            icon = icon.color(style.on_selected);
+        }
+        IconButton::new(icon).glyphs(GlyphRole::Tool)
+    }
+}
+
+/// LayersPanel requests a field on every row. An inert field leaves the whole
+/// row to the layer, including its hit area and place in the keyboard order.
+#[derive(Component, Props)]
+pub(in crate::panels) struct RulerSlot {
+    #[common]
+    common: Common,
+    indicator: Option<Indicator>,
+    row_selected: bool,
+    click: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub(in crate::panels) struct RulerSlotStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    on_selected: StyleColor,
+}
+
+pub(in crate::panels) struct RulerClick {
+    response: Response,
+    pub(in crate::panels) shift: Option<bool>,
+}
+
+impl Outcome for RulerClick {
+    type Value = NoValue;
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
+impl Component for RulerSlot {
+    const ROLE: Role = Role::None;
+    const INPUT: Input = Input::Display;
+    const PARTS: bool = false;
+    const STOPS: bool = false;
+    const OVERLAYS: bool = false;
+    type Style = RulerSlotStyle;
+    type Output = RulerClick;
+
+    fn style(cx: &StyleCx<'_>, _: RulerSlotStyleKey) -> RulerSlotStyle {
+        RulerSlotStyle { metrics: Metrics::new(), on_selected: cx.color(cx.tokens.color.text.on_selected) }
+    }
+    fn inert(&self) -> bool {
+        self.indicator.is_none()
+    }
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        self.indicator.as_ref().map_or(Vec2::ZERO, |item| cx.child("indicator", &mut item.button(self.row_selected, cx.style), Proposal::Ideal))
+    }
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if let Some(item) = self.indicator.take() {
+            let button = item.button(self.row_selected, cx.style).label(item.label).tooltip(item.tip).description(item.state);
+            let shown = ui.child("indicator", cx.rect, button);
+            self.click = shown.clicked().then_some(shown.mods.shift);
+        }
+    }
+    fn finish(self, cx: Cx<'_, Self>) -> RulerClick {
+        RulerClick { response: cx.response.clone(), shift: self.click }
+    }
+}
 
 pub(in crate::panels) struct Indicators<'a>(HashMap<LayerId, Vec<&'a NamedPath>>);
 
@@ -25,7 +106,7 @@ impl<'a> Indicators<'a> {
                 owners.entry(owner).or_default().push(path);
             }
         }
-        (!owners.is_empty()).then_some(Self(owners))
+        (!owners.is_empty() || live_symmetry::any(doc)).then_some(Self(owners))
     }
 
     fn first(&self, doc: &Document, id: LayerId) -> Option<&NamedPath> {
@@ -44,70 +125,55 @@ impl<'a> Indicators<'a> {
         None
     }
 
-    /// The shared panel reserves its own thumbnail corner for layer kinds. Use its current
-    /// thumbnail and button bounds, in the same coordinate space even for scrolled rows.
-    /// Paint only decoration here so ordinary thumbnail clicks, drags and masks keep working.
-    pub(in crate::panels) fn paint_badges(&self, ui: &Ui, doc: &Document, buttons: &IdMap<LayerId>, rows: &Recorded) {
-        let env = Env::of(ui);
-        let theme = crate::theme::Tokens::get(ui.ctx());
-        let size = &env.tokens.size.icon;
-        let thumb_part = ThumbTarget::First.part();
-        let thumbs: Vec<_> = rows.hits.iter().filter(|hit| hit.part == Some(thumb_part)).map(|hit| hit.bounds).collect();
-        for button in &rows.elements {
-            let Some(&id) = buttons.get(&button.id) else { continue };
-            if button.part.is_some() || self.first(doc, id).is_none() {
-                continue;
-            }
-            let Some(thumb) = thumbs.iter().find(|at| at.y_range().contains(button.rect.center().y)) else { continue };
-            let occupied = doc.layer(id).is_some_and(|layer| layer.frame.is_some() || super::super::layers_tree::thumb_badge(layer).is_some());
-            let side = size.sm.min(thumb.height()).min(thumb.width() * 0.5);
-            let left = if occupied { thumb.left() } else { thumb.right() - side };
-            let badge = Rect::from_min_size(pos2(left, thumb.top()), Vec2::splat(side));
-            if !badge.is_positive() || !ui.is_rect_visible(badge) {
-                continue;
-            }
-            let painter = ui.painter_at(badge);
-            painter.rect_filled(badge, theme.radius_sm, theme.field);
-            let name = if self.0.contains_key(&id) { ATTACHED } else { INHERITED };
-            let icon = IconSpec::svg(IconId::new(name)).data_color(DataColor::new(theme.text));
-            let glyph = Rect::from_center_size(badge.center(), Vec2::splat(size.glyph_sm.min(side)));
-            paint_icon(&painter, &env.tokens, env.direction, glyph, &icon);
-        }
+    pub(in crate::panels) fn slot(&self, doc: &Document, id: LayerId, row_selected: bool) -> RulerSlot {
+        RulerSlot { common: Common::new(), indicator: self.indicator(doc, id), row_selected, click: None }.id_salt(("rulers-for-layer", id))
     }
 
-    pub(in crate::panels) fn button(&self, doc: &Document, id: LayerId) -> IconButton<'static> {
+    fn indicator(&self, doc: &Document, id: LayerId) -> Option<Indicator> {
         let layer = doc.layer(id).map_or("", |l| l.name.as_str());
-        let path = self.first(doc, id);
+        let live = live::resolve(doc, id);
+        let path = live.as_ref().map_or_else(|| self.first(doc, id), |v| v.axis);
+        let count = live.as_ref().map(|v| v.placements.len().saturating_sub(1));
         let attached = self.0.contains_key(&id);
-        let (icon, text) = if attached {
+        let (icon, text) = if let Some(count) = count {
+            (MIRROR, if count == 1 { tl!("{count} live reflection on {layer}") } else { tl!("{count} live reflections on {layer}") })
+        } else if attached {
             (ATTACHED, tl!("Symmetry rulers on {layer}"))
         } else if path.is_some() {
-            (INHERITED, tl!("Inherited symmetry on {layer}"))
+            (MIRROR, tl!("Inherited symmetry on {layer}"))
         } else {
-            ("plus", tl!("Manage symmetry on {layer}"))
+            return None;
         };
-        let mut label = crate::i18n::fmt(text, &[("layer", layer)]);
+        let badge = count.map_or_else(String::new, |count| format!("+{count}"));
+        let mut label = crate::i18n::fmt(text, &[("count", &badge), ("layer", layer)]);
         if let Some(path) = path {
             label.push_str(" — ");
             label.push_str(&path.name);
         }
-        let active = self.0.get(&id).is_some_and(|paths| paths.iter().any(|p| p.symmetry.as_ref().is_some_and(|s| s.active)));
-        let mut tip = label.clone();
-        if self.0.get(&id).is_some_and(|paths| paths.len() == 1) {
+        let state = if path.is_some_and(|p| p.symmetry.as_ref().is_some_and(|s| s.active)) { tl!("Active") } else { tl!("Inactive") };
+        let mut tip = format!("{label}\n{state}");
+        if let Some(err) = live.as_ref().and_then(|v| v.error.as_deref()) {
+            tip.push('\n');
+            tip.push_str(tl!(err));
+        } else if live.is_some() {
+            tip.push('\n');
+            tip.push_str(tl!("Open Symmetry Rulers to manage live symmetry."));
+        } else if self.0.get(&id).is_some_and(|paths| paths.len() == 1) {
             tip.push('\n');
             tip.push_str(tl!("Shift-click to switch symmetry on or off."));
         }
-        IconButton::new(IconId::new(icon)).label(label).tooltip(tip).selected(active).id_salt(("rulers-for-layer", id))
+        Some(Indicator { icon, label, tip, state: state.to_owned() })
     }
 
     pub(in crate::panels) fn clicked(app: &mut PhotocraftApp, id: LayerId, shift: bool) {
         let Some(st) = app.session.active() else { return };
-        let Some(rows) = Indicators::new(&st.doc) else { return };
-        let first = rows.first(&st.doc, id);
+        let rows = Indicators::new(&st.doc);
+        let live = live::resolve(&st.doc, id);
+        let first = live.as_ref().map_or_else(|| rows.as_ref().and_then(|r| r.first(&st.doc, id)), |v| v.axis);
         if shift
-            && super::symmetry_ui::can_edit(app)
-            && app.ui.symmetry_transform.is_none()
-            && rows.0.get(&id).is_some_and(|p| p.len() == 1)
+            && live.is_none()
+            && super::can_edit(app)
+            && rows.as_ref().and_then(|r| r.0.get(&id)).is_some_and(|p| p.len() == 1)
             && let Some(path) = first
         {
             let active = path.symmetry.as_ref().is_some_and(|s| s.active);
@@ -127,14 +193,13 @@ impl<'a> Indicators<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::layers_panel_nodes::{H, harness, thumb};
+    use crate::layers_panel_nodes::{H, harness, row, thumb};
     use craft::layers::ui::tree::LayerPart;
     use egui::{Rect, Shape, TextureId, accesskit::Role};
     use egui_kittest::kittest::Queryable as _;
     use serde_json::json;
 
-    // A thumbnail texture or a folder glyph spans the centre. The ruler glyph fits in the corner.
-    fn marked(h: &H, layer: &str) -> bool {
+    fn marked(h: &H, area: Rect) -> bool {
         fn glyph(shape: &Shape, area: Rect) -> bool {
             match shape {
                 Shape::Vec(items) => items.iter().any(|s| glyph(s, area)),
@@ -143,8 +208,6 @@ mod tests {
                 _ => false,
             }
         }
-        let mut area = thumb(h, layer, LayerPart::Pixels);
-        area.min.x = area.center().x;
         h.output().shapes.iter().any(|s| glyph(&s.shape, area.expand(0.5)))
     }
 
@@ -160,9 +223,19 @@ mod tests {
         let reply = session.execute("paint.setSymmetry", json!({"mode":"vertical","owner":group.0,"history":true})).unwrap();
         let name = reply["path"].as_str().unwrap();
         let mut h = harness(session);
-        assert!(marked(&h, "Arm"));
-        assert!(marked(&h, "Details"));
-        assert!(!marked(&h, "Background"));
+        for (layer, label) in [("Arm", "Symmetry rulers on Arm"), ("Details", "Inherited symmetry on Details")] {
+            let icon = h.get_by_role_and_label(Role::Button, &format!("{label} — {name}")).rect();
+            assert!(row(&h, layer).contains(icon.center()));
+            assert!(icon.left() > thumb(&h, layer, LayerPart::Pixels).right());
+            assert!(marked(&h, icon), "missing {layer} indicator");
+        }
+        // A second mark used to cover the corner of the thumbnail.
+        for layer in ["Arm", "Details", "Background"] {
+            let mut corner = thumb(&h, layer, LayerPart::Pixels);
+            corner.min.x = corner.center().x;
+            assert!(!marked(&h, corner), "unexpected mark on {layer} thumbnail");
+        }
+        assert!(h.query_by_role_and_label(Role::Button, "Manage symmetry on Background").is_none());
         h.get_by_role_and_label(Role::Button, &format!("Inherited symmetry on Details — {name}")).focus();
         h.run_steps(2);
         h.key_press(egui::Key::Space);

@@ -148,6 +148,7 @@ fn layer_pixels_equal(a: &Layer, b: &Layer) -> bool {
 fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
     let Layer {
         id,
+        live_symmetry,
         name: _,
         visible,
         locks: _,
@@ -172,6 +173,7 @@ fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
         xmp: _,
     } = a;
     *id == b.id
+        && *live_symmetry == b.live_symmetry
         && *visible == b.visible
         && *blend == b.blend
         && *opacity == b.opacity
@@ -218,6 +220,9 @@ fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
 /// here — compared when it composites, or explicitly ignored (the pixel-irrelevant allowlist:
 /// identity, name, selection, guides, paths, layer comps, annotations, automation state).
 fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
+    if a.paths != b.paths && (photocraft_doc::live_symmetry::any(a) || photocraft_doc::live_symmetry::any(b)) {
+        return false;
+    }
     let Document {
         id: _,
         name: _,
@@ -451,6 +456,10 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
 /// smart-object cache, fill cache) damages only the tiles that changed ([`tile_damage`]), so
 /// undoing a brush dab on a full-canvas layer redraws the dab's tiles, not the canvas (#9329).
 pub fn step_damage(a: &Document, b: &Document) -> Option<Rect> {
+    // A single painted tile can change distant points through several ancestors.
+    if photocraft_doc::live_symmetry::any(a) || photocraft_doc::live_symmetry::any(b) {
+        return same_pixels(a, b).then_some(Rect::new(0, 0, 0, 0));
+    }
     if !doc_pixels_equal(a, b) {
         return None;
     }
@@ -697,6 +706,9 @@ pub(crate) fn hint_misses(before: &Document, after: &Document, hint: Rect) -> us
 /// layer over a hidden base, and everything inside a hidden group): a change there shows nowhere,
 /// and growing by a hidden layer's effects widened every dab elsewhere.
 pub(crate) fn grow_hint(doc: &Document, hint: Rect) -> Rect {
+    if photocraft_doc::live_symmetry::any(doc) {
+        return doc.bounds();
+    }
     fn walk(layers: &[Layer], reach: i32, hint: Rect, out: &mut Rect) {
         let mut base_visible = true;
         for l in layers {

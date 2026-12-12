@@ -314,6 +314,11 @@ impl Session {
         let mut doc = (*before).clone();
         let mut active = st.active_layer;
         let r = f(&mut doc, &mut active)?;
+        if photocraft_doc::live_symmetry::any(&doc) {
+            for (_, _, layer) in doc.walk().into_iter().filter(|(_, _, l)| l.live_symmetry.is_some()) {
+                photocraft_doc::live_symmetry::placements(&doc, layer.id).map_err(EngineError::Other)?;
+            }
+        }
         if let Some(restrict) = restrict {
             channel_cmds::restrict_to_color(&before, &mut doc, restrict.layer, restrict.colors)?;
         }

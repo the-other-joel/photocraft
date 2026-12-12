@@ -85,3 +85,22 @@ fn shift_drag_locks_to_the_eight_directions_and_alt_copies_along_them() {
         }
     }
 }
+
+#[test]
+fn live_symmetry_move_on_a_reflection_carries_source_opposite_a_fixed_axis() {
+    let (mut app, _) = app();
+    app.ui.tool_options.move_auto_select = true;
+    app.ui.tool_options.move_target = "layer".into();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.groupLayers", json!({"name":"Fixed"})).unwrap();
+    let folder = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("paint.setSymmetry", json!({"mode":"vertical","center":[200,150],"history":true,"owner":folder.0})).unwrap();
+    app.session.execute("layer.liveSymmetry", json!({"layer":id.0,"enabled":true})).unwrap();
+    let before = bounds(&app, id);
+    drag(&mut app, [340., 50.], [10., 20.], egui::Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().active_layer, Some(id));
+    assert_eq!(bounds(&app, id), before.translate(-10, 20));
+    assert!(app.session.undo());
+    assert_eq!(bounds(&app, id), before);
+}

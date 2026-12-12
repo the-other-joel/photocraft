@@ -11,7 +11,7 @@ use craft::ui::menu::PanelRow;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::commands::{CommandSet, CommandState};
 use craft::ui::runtime::env::Env;
-use photocraft_doc::Document;
+use photocraft_doc::{Document, Layer, LayerId, live_symmetry};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -35,6 +35,10 @@ pub(crate) enum LayersMenuCommand {
     AddHorizontalRuler,
     #[command(label = "Diagonal")]
     AddDiagonalRuler,
+    #[command(label = "Enable Live Symmetry")]
+    ToggleLiveSymmetry,
+    #[command(label = "Symmetry Rulers…")]
+    ManageLiveSymmetry,
 }
 
 pub(super) fn ruler_modes() -> [(LayersMenuCommand, &'static str, &'static str); 3] {
@@ -44,6 +48,42 @@ pub(super) fn ruler_modes() -> [(LayersMenuCommand, &'static str, &'static str);
 
 fn can_add_ruler(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| st.active_layer.is_some()) && super::symmetry_rulers::can_add(app)
+}
+
+fn live_target(app: &PhotocraftApp) -> Option<&Layer> {
+    let st = app.session.active()?;
+    if st.selected_layers().len() > 1 {
+        return None;
+    }
+    st.doc.layer(st.active_layer?).filter(|l| live_symmetry::supported(l))
+}
+
+pub(super) fn live_commands(layer: &Layer) -> [(LayersMenuCommand, &'static str); 2] {
+    let title = if layer.live_symmetry.is_some() { tl!("Disable Live Symmetry") } else { tl!("Enable Live Symmetry") };
+    [(LayersMenuCommand::ToggleLiveSymmetry, title), (LayersMenuCommand::ManageLiveSymmetry, tl!("Symmetry Rulers…"))]
+}
+
+/// A right-click need not select its row. Both menus address their own target.
+pub(super) fn run_live(app: &mut PhotocraftApp, id: LayerId, command: &CommandRef) -> bool {
+    use LayersMenuCommand::{ManageLiveSymmetry, ToggleLiveSymmetry};
+    let Some(which @ (ToggleLiveSymmetry | ManageLiveSymmetry)) = LayersMenuCommand::from_ref(command) else { return false };
+    let Some(layer) = app.session.active().and_then(|st| st.doc.layer(id)) else { return true };
+    if !super::symmetry_rulers::can_edit(app) || !live_symmetry::supported(layer) {
+        return true;
+    }
+    if which == ManageLiveSymmetry {
+        super::symmetry_rulers::Indicators::clicked(app, id, false);
+    } else {
+        let enabled = layer.live_symmetry.is_none();
+        let result = app.run("layer.liveSymmetry", json!({"layer":id.0,"enabled":enabled}));
+        if result.as_ref().is_ok_and(|reply| reply["waitingForRuler"] == true) {
+            // With no active axis, bring the setup controls and explanation into view.
+            super::symmetry_rulers::Indicators::clicked(app, id, false);
+        } else {
+            report(app, result.map(|_| ()));
+        }
+    }
+    true
 }
 
 /// The saved name of a thumbnail size: the one rule both the saved entry and the panel's row menu use.
@@ -170,6 +210,12 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         command("layer.new.groupFromLayers"),
         PanelRow::Submenu(tl!("Add Ruler").to_owned().into(), ruler_modes().into_iter().map(|(cmd, _, _)| PanelRow::Command(cmd.into())).collect()),
     ]);
+    if let Some(layer) = live_target(app) {
+        rows.push(PanelRow::Submenu(
+            tl!("Live Symmetry").to_owned().into(),
+            live_commands(layer).into_iter().map(|(cmd, _)| PanelRow::Command(cmd.into())).collect(),
+        ));
+    }
     // Ungroup Layers, exports, Merge, Merge Visible and Create/Release Clipping Mask (#18480).
     if group_active {
         rows.push(command("layer.ungroupLayers"));
@@ -221,6 +267,10 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
     ];
     let enabled = can_add_ruler(app);
     states.extend(ruler_modes().map(|(cmd, _, title)| (cmd.into(), CommandState::new().enabled(enabled).title(title))));
+    if let Some(layer) = live_target(app) {
+        let editable = super::symmetry_rulers::can_edit(app);
+        states.extend(live_commands(layer).map(|(cmd, title)| (cmd.into(), CommandState::new().enabled(editable).title(title))));
+    }
     if app.session.active().is_some_and(|st| st.selected_layers().len() > 1) {
         let duplicate = CommandState::new().enabled(crate::menus::is_enabled(app, DUPLICATE)).title(tl!("Duplicate Layers…"));
         states.push((CommandRef::new(DUPLICATE), duplicate));
@@ -255,6 +305,7 @@ struct StatesFacts<'a> {
     show_filters: bool,
     clip: bool,
     can_add_ruler: bool,
+    live_symmetry: Option<(bool, bool)>,
 }
 
 /// [`command_states`], derived from [`StatesFacts`].
@@ -265,6 +316,7 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
         show_filters: app.ui.layers_settings.show_filters,
         clip: app.session.prefs().interface.clip_thumbnails_to_layer_bounds,
         can_add_ruler: can_add_ruler(app),
+        live_symmetry: live_target(app).map(|layer| (layer.live_symmetry.is_some(), super::symmetry_rulers::can_edit(app))),
     };
     crate::app::framework::derived_states(app, name, &facts, || command_states(app))
 }
@@ -280,6 +332,8 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
         {
             let result = super::symmetry_rulers::add_for_layer(app, layer, mode);
             report(app, result);
+        } else if let Some(layer) = live_target(app).map(|l| l.id) {
+            run_live(app, layer, command);
         }
         return true;
     }

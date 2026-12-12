@@ -219,6 +219,37 @@ fn outdated(app: &PhotocraftApp, t: &Transform) -> bool {
     preset(app) != from_framework(t.session.original()) || app.session.active().is_none_or(|s| !Arc::ptr_eq(&s.doc, &t.source))
 }
 
+fn handle_map(t: &Transform, p: PresetSymmetry) -> Option<photocraft_geom::Affine> {
+    use photocraft_geom::Affine;
+    let before = t.session.original();
+    (before != t.session.preview()).then(|| {
+        Affine::translate(-before.center.x, -before.center.y)
+            .then(&Affine::rotate((p.rotation - before.rotation).to_radians()))
+            .then(&Affine::translate(p.center[0], p.center[1]))
+    })
+}
+
+/// Read the pending movement from either ruler control, without committing the session.
+pub(crate) fn pending_ruler(app: &PhotocraftApp, idx: usize) -> Option<(String, serde_json::Value)> {
+    if app.session.active_index() != Some(idx) {
+        return None;
+    }
+    let bound = || app.session.active()?.symmetry.as_ref()?.bound_path();
+    if let Some(t) = &app.ui.symmetry_transform {
+        if t.document != idx || outdated(app, t) {
+            return None;
+        }
+        let map = handle_map(t, from_framework(t.session.preview())?)?;
+        return Some((bound()?.to_owned(), json!({"matrix":map.m})));
+    }
+    let t = app.ui.transform.as_ref()?;
+    if !in_box(app) || t.untouched() || t.session.warp().is_some() {
+        return None;
+    }
+    let name = t.path.as_ref()?.get("ruler").and_then(serde_json::Value::as_str).or_else(bound)?;
+    Some((name.to_owned(), json!({"rect":t.rect_array(),"quad":t.quad_array()})))
+}
+
 /// Stores the previewed symmetry as one command and closes the session. Handles the document or its
 /// symmetry changed under close without storing anything.
 pub fn commit(app: &mut PhotocraftApp) {
@@ -228,14 +259,7 @@ pub fn commit(app: &mut PhotocraftApp) {
     {
         if let Some(name) = app.session.active().and_then(|st| st.symmetry.as_ref()?.bound_path()) {
             // A saved axis must move in place so its layer, links and undo step stay with it.
-            use photocraft_geom::Affine;
-            let before = t.session.original();
-            if before == t.session.preview() {
-                return;
-            }
-            let map = Affine::translate(-before.center.x, -before.center.y)
-                .then(&Affine::rotate((p.rotation - before.rotation).to_radians()))
-                .then(&Affine::translate(p.center[0], p.center[1]));
+            let Some(map) = handle_map(&t, p) else { return };
             let params = json!({"ruler": name, "matrix": map.m});
             let _ = app.run("paint.transformSymmetry", params);
         } else {

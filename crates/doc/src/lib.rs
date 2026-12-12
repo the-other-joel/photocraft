@@ -17,6 +17,7 @@ pub mod effects;
 pub mod frame;
 pub mod import_conversion;
 pub mod layer_tree;
+pub mod live_symmetry;
 pub mod mode;
 pub mod pattern;
 pub mod slices;
@@ -24,6 +25,7 @@ pub mod text;
 pub mod text_styles;
 pub mod variables;
 pub mod vector;
+pub use live_symmetry::{LiveRegion, LiveSymmetry};
 pub mod video;
 
 use std::sync::Arc;
@@ -739,6 +741,8 @@ impl LayerContent {
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct Layer {
     pub id: LayerId,
+    /// Opt-in instance reflections. The original layer stays editable.
+    pub live_symmetry: Option<LiveSymmetry>,
     pub name: String,
     pub visible: bool,
     pub locks: Locks,
@@ -804,6 +808,7 @@ impl Layer {
     pub fn new(name: impl Into<String>, content: LayerContent) -> Self {
         Layer {
             id: LayerId::fresh(),
+            live_symmetry: None,
             name: name.into(),
             visible: true,
             locks: Locks::default(),

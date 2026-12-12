@@ -105,6 +105,19 @@ pub(crate) fn canvas_picture(
     Some(CanvasPicture { revision, last_damage, id, doc, preview_key, bounds, reduced, display, display_key })
 }
 
+/// Live paint and its release carry the dab bounds before any layer or folder reflections.
+/// Every canvas backend asks here, including a remote viewport page showing only the copy.
+fn stroke_damage(st: &photocraft_engine::DocState, r: DRect) -> Option<DRect> {
+    if r.is_empty() {
+        return Some(r);
+    }
+    let damage = r.inflate(effect_reach(&st.doc.layers));
+    if photocraft_doc::live_symmetry::any(&st.doc) {
+        return photocraft_compose::live_stroke_damage(&st.doc, st.active_layer?, damage);
+    }
+    Some(damage)
+}
+
 /// What changed since a canvas cache showed (`revision`, `preview key`) `seen`, when only a
 /// rectangle did: the document's damage since revision `damage_from` (one revision, or a whole
 /// command's span: [`photocraft_engine::DocState::damage_from`]), or the live stroke's dabs since
@@ -131,12 +144,20 @@ pub(crate) fn damage_since(
         } else {
             r.union(&c.relayout)
         };
-        return Some(if r.is_empty() { r } else { r.inflate(effect_reach(&st.doc.layers)) });
+        return stroke_damage(st, r);
     }
     // `seen` is within the span the document's damage covers.
     let in_span = seen.0 >= damage_from && seen.0 < now.0;
     if seen.1 == now.1 ^ display_key && in_span {
         return last_damage;
+    }
+    if let Some(l) = live_stroke(app, idx).filter(|l| seen.0 == now.0 && l.display_key() == now.1) {
+        return stroke_damage(app.session.documents().get(idx)?, l.since(seen.1 ^ display_key)?);
+    }
+    // Other preview bounds describe only the editable source. A preview can also move the
+    // ruler, so neither its old nor its new reflections are bounded by the source rectangle.
+    if app.session.documents().get(idx).is_some_and(|st| photocraft_doc::live_symmetry::any(&st.doc)) {
+        return None;
     }
     // A Move drag's release when the canvas last showed one of its previews: only what differs
     // from that preview (`move_ui::drop_damage`). Without this the whole canvas recomposited
@@ -238,9 +259,7 @@ pub(crate) fn damage_since(
     {
         return Some(if r.is_empty() { r } else { r.inflate(effect_reach(&st.doc.layers)) });
     }
-    let l = live_stroke(app, idx).filter(|l| seen.0 == now.0 && l.display_key() == now.1)?;
-    let r = l.since(seen.1 ^ display_key)?;
-    Some(if r.is_empty() { r } else { r.inflate(effect_reach(&l.doc().layers)) })
+    None
 }
 
 /// Document `doc`'s canvas caches showed a preview that the edit just committed reproduces

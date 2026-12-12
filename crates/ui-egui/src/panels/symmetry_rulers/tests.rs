@@ -53,6 +53,26 @@ fn first_ruler_from_layers_and_explicit_document_ruler_keep_distinct_scopes() {
 }
 
 #[test]
+fn enabling_live_symmetry_without_a_ruler_shows_setup_and_follows_the_first_smart_layer_ruler() {
+    use crate::panels::layers_panel_ui::{LayersMenuCommand, run_fired};
+
+    let mut app = app();
+    app.run("edit.fill", json!({"contents":"black"})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    let ctx = app.ctx().clone();
+    let toggle = LayersMenuCommand::ToggleLiveSymmetry.into();
+    assert!(run_fired(&mut app, &ctx, &toggle));
+    assert!(crate::panel_docking::is_shown(&app, "symmetryRulers"));
+    let doc = &app.session.active().unwrap().doc;
+    assert!(doc.layer(id).unwrap().live_symmetry.is_some());
+    assert!(photocraft_doc::live_symmetry::placements(doc, id).unwrap().is_empty());
+    app.run("paint.setSymmetry", json!({"mode":"horizontal","owner":id.0,"history":true})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    assert_eq!(photocraft_doc::live_symmetry::placements(doc, id).unwrap().len(), 2);
+}
+
+#[test]
 fn layer_badge_opens_the_tree_and_keyboard_lock_protects_the_selected_ruler() {
     use egui::accesskit::{Role, Toggled};
     use egui_kittest::Harness;

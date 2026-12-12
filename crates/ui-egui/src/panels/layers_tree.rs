@@ -875,14 +875,25 @@ pub(super) fn add_ruler_mode(id: &str) -> Option<&'static str> {
 /// Offer Add Ruler beside New Group on a single layer or folder, including a right-click on its thumbnail.
 pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<MenuRow<String>> {
     let kind = menu_kind(tree, target);
-    let single = !target.on_selection && matches!(kind, MenuKind::Layer(_) | MenuKind::Thumbnail(_));
+    let single = match kind {
+        MenuKind::Layer(id) | MenuKind::Thumbnail(id) if !target.on_selection => tree.doc().layer(id),
+        _ => None,
+    };
     let mut rows = rows_for(app, tree, target, kind);
-    if single {
+    if let Some(layer) = single {
         let at = rows.iter().position(|row| match row {
             MenuRow::Entry(e) | MenuRow::Shortcut(e, _) => e.value().is_some_and(|id| id == "layer.new.group"),
             _ => false,
         });
-        rows.insert(at.map_or(0, |i| i + 1), add_ruler_menu(app));
+        let at = at.map_or(0, |i| i + 1);
+        rows.insert(at, add_ruler_menu(app));
+        if photocraft_doc::live_symmetry::supported(layer) {
+            let editable = super::symmetry_rulers::can_edit(app);
+            let entries = super::layers_panel_ui::live_commands(layer)
+                .into_iter()
+                .map(|(cmd, title)| Entry::new(craft::keymap::CommandRef::from(cmd).id.to_string(), title.to_owned()).enabled(editable).into());
+            rows.insert(at + 1, MenuRow::Submenu(tl!("Live Symmetry").to_owned().into(), entries.collect()));
+        }
     }
     rows
 }

@@ -16,14 +16,17 @@ use crate::{DocState, EngineError, Result, Session, commands::CommandSpec};
 
 mod follow;
 mod hierarchy;
+mod live;
+pub use live::{instance_map, source_transform};
 #[cfg(test)]
 mod hierarchy_tests;
 #[cfg(test)]
 mod ruler_tests;
 mod rulers;
 mod settings;
-pub use follow::{before_ruler_edit, carry_ruler_children, preview_ruler_edit};
+pub use follow::{before_ruler_edit, carry_ruler_children, preview_live_ruler, preview_ruler_edit};
 pub use hierarchy::{RulerBranch, RulerGuide, RulerOptions, RulerSuspend, StrokeSymmetry, resolve_stroke, ruler_guides, ruler_guides_with, ruler_parent};
+pub(crate) use rulers::MAX_RULERS;
 pub use rulers::{Ruler, box_path_for_ruler, can_add_ruler, can_extend_rulers};
 pub(crate) use settings::update_links;
 
@@ -1085,6 +1088,9 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         settings::configure_spec(),
         settings::options_spec(),
+        live::configure_spec(),
+        live::expand_spec(),
+        live::transform_spec(),
         CommandSpec {
             id: "paint.setSymmetry",
             label: "Set Painting Symmetry",
