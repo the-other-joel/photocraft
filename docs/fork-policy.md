@@ -41,8 +41,12 @@ applies to people, agents, scripts and automation in every session.
 
 ## Local Windows builds
 
-Keep using the same `Build-PhotoCraft.ps1`, editable `source` checkout and
-`target` directory. Deliver source updates separately. The original reusable
-script follows `feature/multiple-symmetry-rulers` with `-Update`. Use a compatible
-fast-forward Git bundle with `-Bundle` for builds on that line when the desired
-revision is on `main`. Never discard local edits to make an update apply.
+Keep one `Build-PhotoCraft.ps1`, one editable `source` checkout and one
+`target\PhotoCraft.exe` across all branches. The builder lists branches from
+this fork at build time and pulls the selected branch before compiling.
+Enter keeps the current branch when available. For a new checkout or migration
+from the old builder, it selects the fork's default branch. Use `-Branch <name>`
+to choose directly, `-NoPull` to build local edits or `-Run` to launch the
+existing executable without updating or compiling. Preserve local work and
+allow only fast-forward updates. Future sessions should deliver source changes
+through the fork. Do not send per-update scripts, patches or Git bundles.
