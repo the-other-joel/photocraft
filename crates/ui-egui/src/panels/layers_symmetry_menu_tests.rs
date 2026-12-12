@@ -74,13 +74,20 @@ fn live_folder_menu_and_counter_open_an_editable_source_but_paint_layers_have_no
     right_click(&mut h, at);
     assert!(menu_item(&h, "Add Ruler").is_some());
     assert!(menu_item(&h, "Live Symmetry").is_none());
+    // The tall menu can open with Add Ruler under the pointer. Escape then
+    // closes its submenu first, leaving the layer menu over the folder.
     h.key_press(Key::Escape);
     h.run_steps(5);
+    if menu_item(&h, "Add Ruler").is_some() {
+        h.key_press(Key::Escape);
+        h.run_steps(5);
+    }
+    assert!(menu_item(&h, "Add Ruler").is_none(), "the paint layer menu must close before targeting the folder");
 
     let at = name_point(&h, "Arm");
     right_click(&mut h, at);
     for item in ["Live Symmetry", "Enable Live Symmetry"] {
-        let at = menu_item(&h, item).unwrap();
+        let at = menu_item(&h, item).unwrap_or_else(|| panic!("missing {item} in the folder menu"));
         click(&mut h, at, Modifiers::NONE);
     }
     h.run_steps(4);
