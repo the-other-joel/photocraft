@@ -63,6 +63,14 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119
 ## This repository
 <!-- craft-agents:end -->
 
+**Standing rule for this fork.** The only destination for authorized writes is
+`the-other-joel/photocraft`. Treat `storytold/photocraft` and other upstream
+projects as read-only. Never send anything upstream, including pushes, issues,
+claims, pull requests, reviews, comments, or automation. Check the actual target
+repository before every write. Use the fork for collaboration, even when a tool
+defaults to the parent project. Read [the fork policy](docs/fork-policy.md)
+before syncing or publishing changes. Keep this rule outside the managed block.
+
 PhotoCraft is a native image editor in Rust (egui/eframe on wgpu; the web build is the same code compiled to WebAssembly). Product name: PhotoCraft; crates, binaries and ids stay lowercase (`photocraft-*`). Shared components are pinned from storytold/craft-libs by git revision.
 
 Layout, by layer (`cargo xtask layers` checks it; register new crates in `xtask/src/layers.rs`):

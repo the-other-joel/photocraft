@@ -358,6 +358,11 @@ fn draws_every_axis(preset: &PresetSymmetry, path: &Path, period: f64) -> bool {
         && directions.iter().all(|&d| drawn.iter().any(|&angle| along(angle, d)))
 }
 
+/// Whether the saved path `named` still gives a symmetry to mirror across.
+pub fn gives_symmetry(named: &NamedPath) -> bool {
+    symmetry_of_path(named).is_ok()
+}
+
 /// A path edited down to a point can no longer contribute a reflection. Update its saved
 /// flag within the edit so the history step and the saved document agree.
 pub fn check_edited_path(doc: &mut Document, name: &str) {
@@ -367,17 +372,13 @@ pub fn check_edited_path(doc: &mut Document, name: &str) {
     let Some(i) = doc.paths.iter().position(|p| p.name == name && p.symmetry.as_ref().is_some_and(|s| s.active)) else { return };
     // A loop with coincident endpoints still gives a sampled path, but has no straight axis.
     let grouped = doc.paths.iter().any(|p| p.name != name && p.symmetry.as_ref().is_some_and(|s| s.active));
-    let valid = match symmetry_of_path(&doc.paths[i]) {
-        Ok(PaintingSymmetry::Path(_)) => !grouped,
-        Ok(_) => true,
-        Err(_) => false,
-    };
+    let valid = if grouped { rulers::saved(&doc.paths[i]).is_some() } else { gives_symmetry(&doc.paths[i]) };
     if !valid && let Some(sym) = doc.paths[i].symmetry.as_mut() {
         sym.active = false;
     }
 }
 
-/// Follow a saved ruler through Free Transform Path and Direct Selection too. A sampled path
+/// Follow a saved ruler through Free Transform Path. A sampled path
 /// has its own transform command, which resamples the source and rolls back invalid moves.
 pub fn follow_ruler_edit(s: &mut Session, name: &str) {
     if !matches!(name, "layer" | "work")
@@ -435,7 +436,7 @@ pub(crate) fn deactivate(doc: &mut Document) {
 
 /// Before an edit of the path `name` (`"work"`, or a saved path's name): whether that path is the
 /// painting symmetry in force, which the edited path then gives ([`follow_path_edit`]).
-pub(crate) fn follows_path(s: &Session, name: &str) -> bool {
+pub fn follows_path(s: &Session, name: &str) -> bool {
     let Some(st) = s.active() else { return false };
     let symmetry = st.symmetry.as_ref();
     if name == "work" {
@@ -447,7 +448,7 @@ pub(crate) fn follows_path(s: &Session, name: &str) -> bool {
 /// After an edit of the path `name` that was the painting symmetry: the symmetry follows the edited
 /// path, or ends when the path no longer gives one. The state the edit made keeps it, so Undo puts
 /// the old axis back.
-pub(crate) fn follow_path_edit(s: &mut Session, name: &str) {
+pub fn follow_path_edit(s: &mut Session, name: &str) {
     let Some(st) = s.active_mut() else { return };
     let symmetry = match name {
         _ if matches!(st.symmetry, Some(PaintingSymmetry::Rulers(_))) => active_in(&st.doc),

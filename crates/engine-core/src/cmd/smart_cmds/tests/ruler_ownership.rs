@@ -123,6 +123,52 @@ fn converting_a_live_folder_applies_its_axis_once_outside_the_source() {
 }
 
 #[test]
+fn unpacking_two_instances_keeps_each_child_linked_to_its_own_ruler() {
+    let (mut s, _, _, _, _) = folder();
+    let first = LayerId(convert(&mut s));
+    s.execute("layer.duplicate", json!({})).unwrap();
+    let second = active_layer(&s).id;
+    crate::layer_multi_cmds::set_selection(&mut s, vec![first, second], Some(second), None).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let out = convert_to_layers(&mut s);
+    let doc = &s.active().unwrap().doc;
+    let groups = out["layers"].as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+    let mut parents = Vec::new();
+    for item in groups {
+        let group = doc.layer(LayerId(item.as_u64().unwrap())).unwrap();
+        let parent = &owned(doc, group.id).name;
+        let child = &owned(doc, group.children().unwrap()[0].id).name;
+        assert_eq!(live_symmetry::ruler_parent(doc, child).as_ref(), Some(parent));
+        parents.push(parent);
+    }
+    assert_ne!(parents[0], parents[1]);
+    assert!(s.active().unwrap().symmetry.is_some());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.active().unwrap().doc == before);
+    assert!(s.active().unwrap().symmetry.is_none());
+}
+
+#[test]
+fn retaining_filters_keeps_the_live_ruler_on_a_folder_around_the_baked_pixels() {
+    let mut s = session(8);
+    paint(&mut s);
+    let smart = LayerId(convert(&mut s));
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 3})).unwrap();
+    let root = add(&mut s, smart, 32, false);
+    live(&mut s, smart, &root);
+    let before = flat(&s);
+    let out = s.execute("layer.smartObjects.convertToLayers", json!({"retainFilters": true})).unwrap();
+    assert_eq!(out["discardedSmartFilters"], 0);
+    let group = active_layer(&s);
+    let child = &group.children().unwrap()[0];
+    assert!(matches!(child.content, LayerContent::Raster(_)) && child.live_symmetry.is_none());
+    assert_eq!(owned(&s.active().unwrap().doc, group.id).name, root);
+    assert_eq!(group.live_symmetry.unwrap().ruler, Some(root));
+    assert!(max_diff(&before, &flat(&s)) < 2.0 / 255.0);
+}
+
+#[test]
 fn duplicating_a_folder_keeps_the_child_link_with_its_copy() {
     let (mut s, group, _, root, child) = folder();
     s.execute("layer.duplicate", json!({"layer":group.0})).unwrap();
