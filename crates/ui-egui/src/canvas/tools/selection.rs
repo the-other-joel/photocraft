@@ -14,9 +14,10 @@ use craft::imaging::ui::select::{
     DragKind, LassoTool, MagneticLassoTool, MarqueeKind, MarqueeTool, PolygonLassoTool, PressRule, SelectEvent, SelectPhase, SelectSnap, SelectionDrag,
     SelectionProbe, SelectionShape, drag_kind,
 };
-use craft::keymap::Mods;
+use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
+use photocraft_paint::dynamics::FreehandOutline;
 use serde_json::{Value, json};
 
 use super::{FamilyTool, ToolScope};
@@ -39,6 +40,10 @@ pub(crate) struct SelectionTools {
     pub(crate) lasso: LassoTool,
     /// A drag keeps the action it started with, including across straight-segment clicks.
     lasso_fill: bool,
+    /// The ordinary freehand drag's live path. Constrained or mixed gestures
+    /// keep the framework's exact vertices instead.
+    fill_curve: Option<FreehandOutline>,
+    pending_fills: Vec<Vec<[f64; 2]>>,
     /// The Polygonal Lasso.
     pub(crate) polygon: PolygonLassoTool,
     /// The Magnetic Lasso.
@@ -69,6 +74,8 @@ impl Default for SelectionTools {
             marquee,
             lasso,
             lasso_fill: false,
+            fill_curve: None,
+            pending_fills: Vec::new(),
             polygon,
             // PLAN: assumed `PcEdges: Default` (tools-w64).
             magnetic: MagneticLassoTool::new(PcEdges::default()),
@@ -123,12 +130,41 @@ impl SelectionTools {
     pub(crate) fn end_outlines_but(&mut self, tool: Tool) {
         if tool != Tool::Lasso {
             self.lasso.reset();
+            self.fill_curve = None;
         }
         if tool != Tool::PolygonLasso {
             self.polygon.reset();
         }
         if tool != Tool::MagneticLasso {
             self.magnetic.reset();
+        }
+    }
+
+    fn fill_sample(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
+        if pointer.mods.alt || pointer.mods.shift {
+            self.fill_curve = None;
+        }
+        if let (Some(path), Some(space)) = (&mut self.fill_curve, cx.space()) {
+            let p = space.view.to_doc(pointer.pos);
+            if cx.held(Key::Space) && !path.points().is_empty() {
+                path.move_tip_to(p.x, p.y);
+            } else {
+                path.push(p.x, p.y);
+            }
+        }
+    }
+
+    /// Pair the finished preview with its own commit even if several strokes
+    /// arrive in one frame. The Lasso still decides when a shape is valid.
+    fn collect_fills(&mut self) {
+        for event in self.lasso.take_events() {
+            if let SelectEvent::Commit { shape: SelectionShape::Polygon(points), .. } = event {
+                let path = self.fill_curve.take().map_or_else(|| points.into_iter().map(|p| [p.x, p.y]).collect(), FreehandOutline::into_points);
+                self.pending_fills.push(path);
+            }
+        }
+        if matches!(self.lasso.phase(), SelectPhase::Idle) {
+            self.fill_curve = None;
         }
     }
 
@@ -637,11 +673,23 @@ impl CanvasTool for SelectionPass<'_> {
                 PcSelection::of(app)
             });
         }
+        if self.which == Which::Lasso {
+            let mut state = self.state.borrow_mut();
+            if state.lasso_fill {
+                state.collect_fills();
+                state.fill_curve =
+                    (pointer.button == PointerButton::Primary && matches!(state.lasso.phase(), SelectPhase::Idle)).then(FreehandOutline::default);
+                state.fill_sample(pointer, cx);
+            }
+        }
         self.with(|t| t.press(pointer, cx))
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         leave_click_slop(&mut self.state.borrow_mut().line_press, pointer, cx);
+        if self.which == Which::Lasso {
+            self.state.borrow_mut().fill_sample(pointer, cx);
+        }
         self.with(|t| t.drag(pointer, cx));
     }
 
@@ -650,6 +698,11 @@ impl CanvasTool for SelectionPass<'_> {
             let mut state = self.state.borrow_mut();
             state.line_click_deselect &= pointer.mods == Mods::NONE;
             leave_click_slop(&mut state.line_press, pointer, cx);
+        }
+        // Some devices deliver a final position only with the button-up
+        // event. The draft closes on release without sampling it.
+        if self.which == Which::Lasso && self.state.borrow().fill_curve.is_some() {
+            self.drag(pointer, cx);
         }
         self.with(|t| t.release(pointer, cx));
     }
@@ -663,6 +716,7 @@ impl CanvasTool for SelectionPass<'_> {
             let mut state = self.state.borrow_mut();
             state.line_click_deselect = false;
             state.line_press = None;
+            state.fill_curve = None;
         }
         self.with(|t| t.cancel(reason, cx));
     }
@@ -676,6 +730,16 @@ impl CanvasTool for SelectionPass<'_> {
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        if self.which == Which::Lasso {
+            let state = self.state.borrow();
+            if let (Some(path), Some(space), SelectPhase::Outline { .. }) = (&state.fill_curve, cx.space(), state.lasso.phase())
+                && path.points().len() >= 2
+            {
+                let preview: Vec<_> = path.points().iter().map(|&[x, y]| space.view.to_screen(Point::new(x, y))).collect();
+                cx.marching_ants(&preview, false);
+                return;
+            }
+        }
         self.with(|t| t.paint(draw, cx));
     }
 
@@ -1014,19 +1078,19 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
         }
         apply(app, &mut state.lock_prompted, marquee, event);
     }
-    for event in state.lasso.take_events() {
-        if !state.lasso_fill {
-            apply(app, &mut state.lock_prompted, Tool::Lasso, event);
-        } else if let SelectEvent::Commit { shape: SelectionShape::Polygon(points), .. } = event {
-            // A plain click can emit Deselect from the framework. Only a completed outline
-            // counts here, and a single command owns both the fill and its undo.
-            let points: Vec<[f64; 2]> = points.into_iter().map(|p| [p.x, p.y]).collect();
+    if state.lasso_fill {
+        state.collect_fills();
+        for points in state.pending_fills.drain(..) {
             let options = &app.ui.tool_options;
             let params = json!({
                 "points": points, "antiAlias": options.anti_alias, "opacity": options.fill_opacity / 100.0,
                 "target": crate::canvas::strokes::paint_target(app)
             });
             run(app, "paint.freehandFill", params);
+        }
+    } else {
+        for event in state.lasso.take_events() {
+            apply(app, &mut state.lock_prompted, Tool::Lasso, event);
         }
     }
     for event in state.polygon.take_events() {

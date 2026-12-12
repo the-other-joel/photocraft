@@ -540,6 +540,71 @@ impl CornerCurve {
     }
 }
 
+/// The brush's through-sample curve for a freehand outline. Only the last arc
+/// needs revisiting as new samples arrive. Keep the open ends at the pointer
+/// positions so the fill can close them with one straight segment.
+#[derive(Default)]
+pub struct FreehandOutline {
+    curve: CornerCurve,
+    arc: Vec<StrokePoint>,
+    vertices: Vec<[f64; 2]>,
+    settled: usize,
+}
+
+impl FreehandOutline {
+    /// Add a document-space sample without moving any of the earlier samples.
+    pub fn push(&mut self, x: f64, y: f64) {
+        if !x.is_finite() || !y.is_finite() || self.vertices.last() == Some(&[x, y]) {
+            return;
+        }
+        self.vertices.truncate(self.settled);
+        self.arc.clear();
+        if let (Some(a), Some(b)) = (self.curve.prev, self.curve.last) {
+            let (ux, uy, vx, vy) = (b.x - a.x, b.y - a.y, x - b.x, y - b.y);
+            // Break the tangent at abrupt turns (about 70 degrees or more).
+            // Both arcs still land on the corner, including at a reversal.
+            if ux * vx + uy * vy <= ux.hypot(uy) * vx.hypot(vy) / 3.0 {
+                self.curve.finish(&mut self.arc);
+                self.curve = CornerCurve { last: Some(b), ..CornerCurve::default() };
+            }
+        }
+        self.curve.push(StrokePoint::without_pressure(x, y), &mut self.arc);
+        self.settled += self.arc.len();
+        // A provisional natural end keeps the preview under the pen. At
+        // release it is already the final end, with no further smoothing.
+        self.curve.clone().finish(&mut self.arc);
+        self.vertices.extend(self.arc.iter().map(|p| [p.x, p.y]));
+    }
+
+    /// Translate the outline while repositioning it, including the samples
+    /// needed to continue the unfinished arc when drawing resumes.
+    pub fn move_tip_to(&mut self, x: f64, y: f64) {
+        let Some(&[px, py]) = self.vertices.last() else { return };
+        let (dx, dy) = (x - px, y - py);
+        if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
+            return;
+        }
+        for [vx, vy] in &mut self.vertices {
+            *vx += dx;
+            *vy += dy;
+        }
+        for p in [&mut self.curve.before, &mut self.curve.prev, &mut self.curve.last].into_iter().flatten() {
+            p.x += dx;
+            p.y += dy;
+        }
+    }
+
+    /// Open polyline for the preview, ending at the most recent sample.
+    pub fn points(&self) -> &[[f64; 2]] {
+        &self.vertices
+    }
+
+    /// Reuse the preview geometry for the fill.
+    pub fn into_points(self) -> Vec<[f64; 2]> {
+        self.vertices
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Path walking
 // ---------------------------------------------------------------------------
@@ -1736,6 +1801,47 @@ mod pen_tilt_angle_tests;
 #[cfg(test)]
 mod corner_curve_tests {
     use super::*;
+
+    #[test]
+    fn repositioning_a_freehand_outline_keeps_the_next_arc_in_register() {
+        let mut moved = FreehandOutline::default();
+        let mut reference = FreehandOutline::default();
+        for [x, y] in [[0., 50.], [10., 20.], [36., 2.]] {
+            moved.push(x, y);
+            reference.push(x + 100., y + 70.);
+        }
+        moved.move_tip_to(136., 72.);
+        for path in [&mut moved, &mut reference] {
+            path.push(164., 72.);
+            path.push(190., 90.);
+        }
+        assert_eq!(moved.points().len(), reference.points().len());
+        for (p, q) in moved.points().iter().zip(reference.points()) {
+            assert!((p[0] - q[0]).hypot(p[1] - q[1]) < 1e-8);
+        }
+    }
+
+    #[test]
+    fn freehand_outline_tracks_sparse_arcs_without_rounding_sharp_turns() {
+        let mut path = FreehandOutline::default();
+        let samples = [[0., 50.], [10., 20.], [36., 2.], [64., 2.], [90., 20.], [100., 50.]];
+        for [x, y] in samples {
+            path.push(x, y);
+            path.push(x, y);
+            assert_eq!(path.points().last(), Some(&[x, y]));
+        }
+        let curve = path.into_points();
+        assert!(samples.iter().all(|at| curve.contains(at)));
+        assert!(curve.iter().any(|&[x, y]| x > 36.0 && x < 64.0 && y < 1.0), "the top follows the arc above its chord");
+        assert!(curve.iter().all(|&[x, y]| ((x - 50.).hypot(y - 50.) - 50.).abs() < 1.5));
+
+        let mut corners = FreehandOutline::default();
+        let outline = [[10., 10.], [140., 10.], [140., 50.], [139., 50.], [140., 50.]];
+        for [x, y] in outline {
+            corners.push(x, y);
+        }
+        assert_eq!(corners.points(), outline);
+    }
 
     #[test]
     fn arc_turns_the_barrel_the_shorter_way_across_zero() {

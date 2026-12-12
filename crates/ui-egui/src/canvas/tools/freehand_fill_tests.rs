@@ -60,6 +60,33 @@ fn release_closes_and_fills_inside_the_existing_selection_in_one_undo() {
 }
 
 #[test]
+fn sparse_moves_in_one_frame_preview_and_fill_an_arc_with_a_straight_closure() {
+    let mut app = app();
+    testing::press(&mut app, [40., 140.], Modifiers::NONE);
+    testing::moves_in_one_pass(&mut app, &[[52., 104.], [80., 83.], [120., 83.], [148., 104.], [160., 140.]]);
+    // The sampled chord lies at y=83. The circular arc goes above it.
+    let path = app.canvas_tools.selection.fill_curve.as_ref().unwrap().points();
+    assert!(path.iter().any(|&[x, y]| (x - 100.).abs() < 2. && y < 81.));
+    testing::release(&mut app, [160., 140.], Modifiers::NONE);
+    let st = app.session.active().unwrap();
+    let pixels = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    assert!(pixels.rgba(100, 81)[3] > 0.9, "the filled arc should match the preview");
+    assert_eq!(pixels.rgba(100, 76)[3], 0.0, "the curve stays close to the samples");
+    assert!(pixels.rgba(100, 139)[3] > 0.9);
+    assert_eq!(pixels.rgba(100, 141)[3], 0.0, "the automatic closure stays straight");
+}
+
+#[test]
+fn freehand_fill_includes_a_pen_up_position_without_a_matching_move() {
+    let mut app = app();
+    testing::press(&mut app, [70., 70.], Modifiers::NONE);
+    testing::move_to(&mut app, [140., 70.], Modifiers::NONE);
+    testing::release_without_move(&mut app, [140., 160.]);
+    assert!(alpha(&app, 130) > 0.9, "pen-up supplies the triangle's last vertex");
+    assert_eq!(alpha(&app, 80), 0.0);
+}
+
+#[test]
 fn c_switches_between_painting_and_erasing_without_leaving_the_lasso() {
     let mut app = app();
     app.run("tools.setPaintColor", json!({"color":"secondary"})).unwrap();

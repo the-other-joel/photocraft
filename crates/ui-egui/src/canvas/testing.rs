@@ -313,6 +313,13 @@ pub(crate) fn moves_in_one_pass(app: &mut PhotocraftApp, points: &[[f64; 2]]) {
     run_frame(app);
 }
 
+/// A raw button-up at a new position. WindowHost's injected release adds a move first.
+pub(crate) fn release_without_move(app: &mut PhotocraftApp, at: [f64; 2]) {
+    let event = egui::Event::PointerButton { pos: to_screen(app, at), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE };
+    ctx(app).data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS)).push(event));
+    run_frame(app);
+}
+
 /// One pass with no input: what a tool change cancels, a document switch drops.
 pub(crate) fn frame(app: &mut PhotocraftApp) {
     run_frame(app);

@@ -6,6 +6,11 @@ and lift the pen. PhotoCraft joins the last point to the first and fills the
 shape. Press **Esc** mid-gesture to cancel. Uncheck the option to make
 ordinary selections again.
 
+On a fast drag, the preview and fill follow a curve through the pen samples.
+Sharp turns stay pointed. The closing edge from pen-up to pen-down stays
+straight. Hold **Space** to reposition the outline as you draw. Gestures
+with **Shift** or **Alt** keep the Lasso's exact segments.
+
 - Change **Opacity** and **Anti-alias** in the options bar. Number keys set
   fill opacity while this option is enabled.
 - An existing selection clips the fill and stays in place. Without a
