@@ -442,6 +442,14 @@ pub(super) fn stroke_params(app: &PhotocraftApp, d: &PaintStroke, points: &[Vec<
     unsmoothed_line(&mut p, d.line);
     if d.clear {
         p["mode"] = json!("clear");
+        if d.paint_color.is_none() {
+            p["color"] = json!("transparent");
+        }
+    } else if !d.erase
+        && let Some(color) = d.paint_color
+        && Some(color) != app.session.tools.paint_color()
+    {
+        p["color"] = json!(color);
     }
     if tool == Tool::Pencil {
         p["autoErase"] = json!(app.ui.tool_options.pencil_auto_erase);

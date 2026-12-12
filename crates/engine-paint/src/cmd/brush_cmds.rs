@@ -200,6 +200,50 @@ pub(crate) fn has_smoothing(cmd: &str) -> bool {
     !matches!(cmd, "paint.cloneStamp" | "paint.healingBrush" | "paint.spotHealing" | "paint.colorReplacement" | "paint.backgroundEraser")
 }
 
+/// A transparent drawing color removes coverage. The ordinary Eraser's fallback
+/// to background paint on locked layers and masks would instead add color.
+pub(crate) fn check_transparent_paint(s: &Session, p: &Value) -> Result<()> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if p.get("target").is_some_and(|t| t.as_str() != Some("pixels"))
+        || crate::color_channels::target(s, p)?.is_some()
+        || doc.effective_locks(layer_id(s, p)?).transparency
+    {
+        return Err(EngineError::Other("Transparent paint requires a pixel layer with unlocked transparency.".into()));
+    }
+    Ok(())
+}
+
+/// Before dropping floating pixels, apply the same transparency guard as the
+/// eventual stroke, including a target implied by the Channels panel.
+pub(crate) fn admit_paint_target(s: &Session, cmd: &str, p: &Value) -> Result<()> {
+    let transparent = match cmd {
+        "paint.freehandFill" => {
+            freehand::validate_target(s, p)?;
+            s.tools.transparent_paint
+        }
+        "paint.stroke" | "paint.pencil" | "paint.mixerBrush" | "paint.colorReplacement" => transparent_paint(s, p),
+        "paint.bucket" => crate::paint_cmds::bucket_source(p) == "foreground" && transparent_paint(s, p),
+        _ => return Ok(()),
+    };
+    if transparent && s.active().and_then(crate::float_cmds::floating).is_some() {
+        check_transparent_paint(s, &crate::channel_cmds::inject_target(s, cmd, p.clone()))?;
+    }
+    Ok(())
+}
+
+/// Explicit colors, ordinary Eraser strokes and captured Mixer Brush replays
+/// keep their own behavior even while the drawing color is transparent.
+pub(crate) fn transparent_paint(s: &Session, p: &Value) -> bool {
+    match p.get("color") {
+        None | Some(Value::Null) => s.tools.transparent_paint && !flag(p, "erase", false) && p.get("mixerState").is_none(),
+        Some(v) => v.as_str() == Some("transparent"),
+    }
+}
+
+fn active_swatch(s: &Session) -> [f32; 4] {
+    if s.tools.secondary_active { s.tools.background } else { s.tools.foreground }
+}
+
 /// Resolve the brush for a stroke command: session brush ← `preset` ← `brush` ← legacy scalar
 /// params; colours from the session; seed from `seed` or the points.
 pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings> {
@@ -237,12 +281,21 @@ pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings>
     if !has_smoothing(cmd) {
         b.smoothing.enabled = false;
     }
-    b.color = color(p.get("color"), s.tools.foreground);
+    let draws_color = matches!(cmd, "paint.stroke" | "paint.pencil" | "paint.mixerBrush" | "paint.colorReplacement");
+    let secondary = draws_color && s.tools.secondary_active && !flag(p, "erase", false);
+    b.color = color(p.get("color"), if secondary { s.tools.background } else { s.tools.foreground });
     let rgb = [b.color[0], b.color[1], b.color[2]];
-    b.color_cmyk =
-        if p.get("color").is_none_or(Value::is_null) { s.tools.picked_role_cmyk(0).map(|k| (rgb, k)) } else { s.tools.matching_cmyk(rgb).map(|k| (rgb, k)) };
+    b.color_cmyk = if p.get("color").is_none_or(Value::is_null) {
+        s.tools.picked_role_cmyk(usize::from(secondary)).map(|k| (rgb, k))
+    } else {
+        s.tools.matching_cmyk(rgb).map(|k| (rgb, k))
+    };
     b.background = s.tools.background;
     b.erase = flag(p, "erase", false);
+    if draws_color && transparent_paint(s, p) {
+        check_transparent_paint(s, p)?;
+        b.erase = true;
+    }
     b.seed = match p.get("seed").and_then(Value::as_u64) {
         Some(v) => v,
         None => photocraft_paint::rng::seed_from_bytes(p.get("points").map(|v| v.to_string()).unwrap_or_default().as_bytes()),
@@ -735,7 +788,7 @@ fn spacing_warning(brush: &BrushSettings, pts: &[StrokePoint]) -> Option<(f64, S
 pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = parse_points(p, "paint.stroke")?;
     let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, "paint.stroke")?, p, threshold_mode(s, p)));
-    let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Brush Tool" };
+    let label = if brush.erase && !clear_mode(p) && !transparent_paint(s, p) { "Eraser" } else { "Brush Tool" };
     if flag(p, "fill", false) {
         return fill_region(s, p, label, brush, pts);
     }
@@ -764,7 +817,19 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
     if pts.len() < 3 {
         return Err(bad("paint.stroke", "\"fill\" needs at least three points (a closed region)"));
     }
+    render_region(s, p, label, brush, pts, None)
+}
+
+pub(crate) mod freehand;
+
+// Scripted filled strokes keep their brush softness and antialiasing. The
+// freehand tool uses its own antialiasing setting and the active ruler branch.
+fn render_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pts: Vec<StrokePoint>, freehand: Option<bool>) -> Result<Value> {
     let (id, mut brush, _zoom) = stroke_target(s, p, brush)?;
+    if freehand.is_some() && brush.opacity == 0.0 {
+        return Ok(damage_json(s, Rect::EMPTY));
+    }
+    let symmetry = if freehand.is_some() { stroke_symmetry(s, id, &pts)? } else { None };
     // Indexed and Bitmap fill by Threshold, as their strokes do: full or nothing, hard-edged, and
     // the filled pixels kept in the table (black or white in Bitmap).
     let doc_threshold = threshold_mode(s, p);
@@ -786,72 +851,45 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
             let canvas = doc.bounds();
             let table = if threshold { paint_color_table(doc, p) } else { None };
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
-            // The polygon's whole-pixel bounds, grown by the feather's reach (3σ) so a soft edge
-            // fades out instead of being clipped.
-            let (mut bx0, mut by0, mut bx1, mut by1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-            for sp in &pts {
-                if !(sp.x.is_finite() && sp.y.is_finite()) {
-                    return Err(bad("paint.stroke", "non-finite point in a fill"));
+            let mut damage = Rect::EMPTY;
+            for island in freehand::islands(pts, symmetry, canvas, feather_px)? {
+                let bounds = island.bounds;
+                let mut cov = island.coverage(freehand.unwrap_or(true), feather_px, sel.as_ref(), threshold)?;
+                if brush.erase {
+                    for sample in &mut cov {
+                        *sample *= opacity;
+                    }
                 }
-                bx0 = bx0.min(sp.x);
-                by0 = by0.min(sp.y);
-                bx1 = bx1.max(sp.x);
-                by1 = by1.max(sp.y);
-            }
-            let ix = |v: f64| v.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
-            let reach = photocraft_algo::paint::feather_coverage_reach(feather_px);
-            let pad = i32::try_from(reach).unwrap_or(i32::MAX).saturating_add(2);
-            let bounds = Rect::new(
-                ix(bx0.floor()).saturating_sub(pad),
-                ix(by0.floor()).saturating_sub(pad),
-                ix(bx1.ceil()).saturating_add(pad),
-                ix(by1.ceil()).saturating_add(pad),
-            )
-            .intersect(&canvas);
-            if bounds.is_empty() {
-                return Ok(Rect::new(0, 0, 0, 0));
-            }
-            let (w, h) = (bounds.width() as usize, bounds.height() as usize);
-            // The coverage, its feathered copy (and the blur's scratch), the selection read and
-            // the mask are each a buffer over the whole region, which can be the whole canvas:
-            // reserve that peak first, so a region too big for memory is an error, not an abort.
-            const FILL: &str = "filling a painted region";
-            let peak = w.checked_mul(h).and_then(|n| n.checked_mul(5)).ok_or_else(|| crate::allocation::error(FILL, "requested size overflowed"))?;
-            drop(crate::allocation::capacity::<f32>(peak, FILL)?);
-            let xy: Vec<(f32, f32)> = pts.iter().map(|sp| (sp.x as f32, sp.y as f32)).collect();
-            let mut cov = photocraft_algo::selection::polygon(&xy, bounds, true);
-            if feather_px > 0.01 {
-                cov = photocraft_algo::paint::feather_coverage(&cov, w, h, feather_px);
-            }
-            if let Some(sel) = sel.as_ref() {
-                let sv = crate::allocation::read_region(sel, bounds, FILL)?;
-                for (c, s) in cov.iter_mut().zip(&sv) {
-                    *c *= s.clamp(0.0, 1.0);
+                let coverage = photocraft_algo::selection::mask_to_surface(&cov, bounds);
+                if freehand.is_some() && coverage.tile_count() == 0 {
+                    continue;
+                }
+                damage = damage.union(&bounds);
+                if brush.erase {
+                    crate::pixel_fill::erase_mask(surf, bounds, &coverage)?;
+                    continue;
+                }
+                let pre = table.as_ref().map(|_| surf.clone());
+                crate::pixel_fill::blend_color_mask(surf, bounds, color, picked, &coverage, mode, opacity, lock)?;
+                // A blend mode the fill keeps (Difference, Screen, …) can leave the table: snap what
+                // changed afterwards, as a stroke does. Locked transparency keeps each pixel's alpha,
+                // as Edit › Fill does, and picks its colour from the paintable entries only: the
+                // transparent entry's stored RGB is not a paint colour.
+                if let (Some(table), Some(pre)) = (&table, &pre) {
+                    let paintable: Vec<[u8; 3]> =
+                        table.colors.iter().enumerate().filter(|(i, _)| table.transparent.is_none_or(|t| usize::from(t) != *i)).map(|(_, c)| *c).collect();
+                    if lock && !paintable.is_empty() {
+                        let paintable = photocraft_doc::ColorTable { colors: paintable, transparent: None };
+                        crate::pixel_fill::keep_in_color_table(&paintable, pre, surf, bounds, true);
+                    } else {
+                        keep_in_color_table(table, pre, surf, bounds);
+                    }
                 }
             }
-            if threshold {
-                for c in &mut cov {
-                    *c = if *c >= 0.5 { 1.0 } else { 0.0 };
-                }
+            if freehand.is_some() && damage.is_empty() {
+                return Err(bad("paint.freehandFill", "the outline covers no paintable pixels"));
             }
-            let coverage = photocraft_algo::selection::mask_to_surface(&cov, bounds);
-            let pre = table.as_ref().map(|_| surf.clone());
-            crate::pixel_fill::blend_color_mask(surf, bounds, color, picked, &coverage, mode, opacity, lock)?;
-            // A blend mode the fill keeps (Difference, Screen, …) can leave the table: snap what
-            // changed afterwards, as a stroke does. Locked transparency keeps each pixel's alpha,
-            // as Edit › Fill does, and picks its colour from the paintable entries only: the
-            // transparent entry's stored RGB is not a paint colour.
-            if let (Some(table), Some(pre)) = (&table, &pre) {
-                let paintable: Vec<[u8; 3]> =
-                    table.colors.iter().enumerate().filter(|(i, _)| table.transparent.is_none_or(|t| usize::from(t) != *i)).map(|(_, c)| *c).collect();
-                if lock && !paintable.is_empty() {
-                    let paintable = photocraft_doc::ColorTable { colors: paintable, transparent: None };
-                    crate::pixel_fill::keep_in_color_table(&paintable, pre, surf, bounds, true);
-                } else {
-                    keep_in_color_table(table, pre, surf, bounds);
-                }
-            }
-            Ok(bounds)
+            Ok(damage)
         })
     })?;
     Ok(damage_json(s, dmg))
@@ -969,7 +1007,7 @@ impl LiveStroke {
             brush.color = c;
         }
         erase_locked(&mut brush, lock, bitmap_bg.unwrap_or(bg), bg_inks);
-        let auto_erase_background = if pencil && flag(p, "autoErase", false) {
+        let auto_erase_background = if pencil && !transparent_paint(s, p) && flag(p, "autoErase", false) {
             let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
             Some(apply_auto_erase(
                 &mut brush,
@@ -1121,8 +1159,9 @@ impl LiveStroke {
 fn pencil(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = parse_points(p, "paint.pencil")?;
     let brush = pencil_brush(s, p)?;
-    let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Pencil" };
-    stroke_with(s, "paint.pencil", p, label, brush, pts, flag(p, "autoErase", false))
+    let transparent = transparent_paint(s, p);
+    let label = if brush.erase && !clear_mode(p) && !transparent { "Eraser" } else { "Pencil" };
+    stroke_with(s, "paint.pencil", p, label, brush, pts, !transparent && flag(p, "autoErase", false))
 }
 
 fn pct(p: &Value, k: &str, d: f32) -> f32 {
@@ -1131,6 +1170,9 @@ fn pct(p: &Value, k: &str, d: f32) -> f32 {
 
 pub mod mixer_live;
 fn mixer_brush(s: &mut Session, p: &Value) -> Result<Value> {
+    if transparent_paint(s, p) {
+        return paint_stroke(s, p);
+    }
     mixer_live::run(s, p)
 }
 
@@ -1140,7 +1182,7 @@ fn mixer_brush(s: &mut Session, p: &Value) -> Result<Value> {
 fn mixer_load(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.mixer.load";
     let paint = match p.get("color").filter(|v| !v.is_null()) {
-        None => Some(s.tools.foreground),
+        None => Some(active_swatch(s)),
         Some(Value::String(h)) => crate::commands::parse_hex(h),
         Some(Value::Array(a)) => {
             let c: Option<Vec<f32>> = a.iter().map(|x| x.as_f64().filter(|x| (0.0..=1.0).contains(x)).map(|x| x as f32)).collect();
@@ -1154,7 +1196,7 @@ fn mixer_load(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let paint = paint.ok_or_else(|| bad(cmd, "`color` must be \"#rrggbb\" or [r, g, b, a?] in 0..1"))?;
     s.tools.mixer.load(paint);
-    s.tools.mixer.color = Some(s.tools.foreground);
+    s.tools.mixer.color = Some(active_swatch(s));
     Ok(serde_json::to_value(&s.tools.mixer).unwrap_or_default())
 }
 
@@ -1162,7 +1204,7 @@ fn mixer_load(s: &mut Session, p: &Value) -> Result<Value> {
 /// a different color is chosen first. Returns the paint the brush now carries.
 fn mixer_clean(s: &mut Session, _: &Value) -> Result<Value> {
     s.tools.mixer.clean();
-    s.tools.mixer.color = Some(s.tools.foreground);
+    s.tools.mixer.color = Some(active_swatch(s));
     Ok(serde_json::to_value(&s.tools.mixer).unwrap_or_default())
 }
 
@@ -1214,13 +1256,13 @@ fn mixer_load_pixel(s: &mut Session, p: &Value) -> Result<Value> {
     if a.is_nan() || a <= 0.0 {
         return Ok(json!({"loaded": false}));
     }
-    let foreground = s.tools.foreground;
+    let foreground = active_swatch(s);
     s.tools.mixer.load_sampled([r, g, b, 1.0], foreground);
     Ok(json!({"loaded": true, "color": [r, g, b, 1.0]}))
 }
 
 /// `paint.colorReplacement`'s stroke and settings. The replacement colour is the brush colour
-/// (the foreground unless `color` says otherwise). It paints layer pixels only: a mask, alpha
+/// (the active swatch unless `color` says otherwise). It paints layer pixels only: a mask, alpha
 /// channel or Quick Mask `target` is refused rather than recolouring the layer instead.
 fn color_replacement_setup(s: &Session, p: &Value) -> Result<(Stroke, ReplaceSettings, photocraft_doc::LayerId)> {
     let cmd = "paint.colorReplacement";
@@ -1278,6 +1320,9 @@ fn color_replacement_setup(s: &Session, p: &Value) -> Result<(Stroke, ReplaceSet
 pub const COLOR_REPLACEMENT_STEP: &str = "Color Replacement Tool";
 
 fn color_replacement(s: &mut Session, p: &Value) -> Result<Value> {
+    if transparent_paint(s, p) {
+        return paint_stroke(s, p);
+    }
     let (stroke, rs, id) = color_replacement_setup(s, p)?;
     let cmyk = doc_cmyk_space(s);
     // The reference application names every click, stroke and Shift+click segment "Color
@@ -1902,7 +1947,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "paint.pencil",
             "Pencil",
-            r##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"?=foreground,"mode":"normal|multiply|screen|…|behind (paints beneath existing pixels)|clear (erases with this brush)"="normal","erase":bool?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px, from 7 screen px before each point to 9 after, each edge rounded; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode),"zoom":view zoom=1,"autoErase":bool=false,"autoEraseBackground":bool? (reuse an Auto Erase choice from an earlier segment),"seed":u64?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+            r##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"|"transparent"?=active drawing color (transparent erases),"mode":"normal|multiply|screen|…|behind (paints beneath existing pixels)|clear (erases with this brush)"="normal","erase":bool?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px, from 7 screen px before each point to 9 after, each edge rounded; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode),"zoom":view zoom=1,"autoErase":bool=false,"autoEraseBackground":bool? (reuse an Auto Erase choice from an earlier segment),"seed":u64?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
             has_paintable,
             pencil,
             true
@@ -1910,12 +1955,12 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "paint.mixerBrush",
             "Mixer Brush",
-            r##"{"points":[…] (long segments are interpolated),"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"wet":0..100=brush.mixer.wet,"load":0..100=brush.mixer.load,"mix":0..100=brush.mixer.mix,"flow":0..100=brush.mixer.flow,"color":"#rrggbb"?=foreground,"sampleAllLayers":bool=brush.mixer.sampleAllLayers,"cleanAfterStroke":bool=brush.mixer.cleanAfterStroke,"loadAfterStroke":bool=brush.mixer.loadAfterStroke,"seed":u64?,"mixerState":{reservoir,amount,pickup,spatial,color} (optional captured replay state; spatial is null or 4096 RGBA colors)}"##,
+            r##"{"points":[…] (long segments are interpolated),"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"wet":0..100=brush.mixer.wet,"load":0..100=brush.mixer.load,"mix":0..100=brush.mixer.mix,"flow":0..100=brush.mixer.flow,"color":"#rrggbb"|"transparent"?=active drawing color (transparent erases),"sampleAllLayers":bool=brush.mixer.sampleAllLayers,"cleanAfterStroke":bool=brush.mixer.cleanAfterStroke,"loadAfterStroke":bool=brush.mixer.loadAfterStroke,"seed":u64?,"mixerState":{reservoir,amount,pickup,spatial,color} (optional captured replay state; spatial is null or 4096 RGBA colors)}"##,
             mixer_live::accepts_stroke_context,
             mixer_brush,
             true
         ),
-        spec!("brush.mixer.load", "Load Mixer Brush", r##"{"color":"#rrggbb"|[r,g,b,a?] 0..1?=foreground}"##, always, mixer_load, true),
+        spec!("brush.mixer.load", "Load Mixer Brush", r##"{"color":"#rrggbb"|[r,g,b,a?] 0..1?=active swatch}"##, always, mixer_load, true),
         spec!("brush.mixer.clean", "Clean Mixer Brush", "{}", always, mixer_clean, true),
         spec!(
             "brush.mixer.autoLoad",
@@ -1952,7 +1997,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "paint.colorReplacement",
             "Color Replacement Tool",
-            r##"{"points":[…],"brush":{…}?,"size":px?,"mode":"hue|saturation|color|luminosity"="color","sampling":"continuous|once|backgroundSwatch"="continuous","limits":"contiguous|discontiguous|findEdges"="contiguous","tolerance":1..100=30,"toleranceControl":"off|penPressure|stylusWheel"="off" (penPressure: each dab uses tolerance x its pen pressure),"antiAlias":bool=true,"color":"#rrggbb"?=foreground,"target":"pixels"="pixels","seed":u64?}"##,
+            r##"{"points":[…],"brush":{…}?,"size":px?,"mode":"hue|saturation|color|luminosity"="color","sampling":"continuous|once|backgroundSwatch"="continuous","limits":"contiguous|discontiguous|findEdges"="contiguous","tolerance":1..100=30,"toleranceControl":"off|penPressure|stylusWheel"="off" (penPressure: each dab uses tolerance x its pen pressure),"antiAlias":bool=true,"color":"#rrggbb"|"transparent"?=active drawing color (transparent erases),"target":"pixels"="pixels","seed":u64?}"##,
             crate::cmd::has_paintable,
             color_replacement,
             true

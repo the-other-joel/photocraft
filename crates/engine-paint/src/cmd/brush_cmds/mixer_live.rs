@@ -1,8 +1,8 @@
 //! Incremental Mixer Brush transaction. Source pixels are composed before each dab;
 //! only the selected target changes. Dropping the transaction cancels it.
 use super::{
-    EngineError, LiveCommit, MixerSettings, Rect, Result, Session, Stroke, StrokePoint, Surface, Value, bad, check_coords, color, damage_json, doc_cmyk_space,
-    flag, has_paintable, json, layer_id, num, parse_points, pct, resolve_brush,
+    EngineError, LiveCommit, MixerSettings, Rect, Result, Session, Stroke, StrokePoint, Surface, Value, bad, check_coords, damage_json, doc_cmyk_space, flag,
+    has_paintable, json, layer_id, num, parse_points, pct, resolve_brush,
 };
 use photocraft_color::{PixelFormat, SampleType};
 use photocraft_doc::{Document, LayerContent, LayerId};
@@ -193,7 +193,7 @@ impl LiveMixer {
         if !valid_state(&state) {
             return Err(bad(CMD, "loaded paint must be finite and color magnitudes at most 1000000"));
         }
-        let paint = color(p.get("color"), s.tools.foreground);
+        let paint = brush.color;
         if !valid_color(&paint) {
             return Err(bad(CMD, "loaded color must be finite and magnitudes at most 1000000"));
         }
@@ -334,7 +334,13 @@ impl LiveMixer {
         {
             return Err(bad(CMD, "document or loaded paint changed during the stroke"));
         }
-        let params = self.commit_params()?;
+        let mut params = self.commit_params()?;
+        // A swatch or transparency shortcut during a drag affects the next stroke.
+        // Journal the original color only in this case, keeping ordinary strokes compact.
+        let paint = self.core.ctx.brush.color;
+        if params.get("color").is_none_or(Value::is_null) && session.tools.paint_color() != Some(paint) {
+            params["color"] = json!(paint);
+        }
         let base = session.active().map(|st| (st.doc.id, st.revision)).ok_or(EngineError::NoDocument)?;
         let bounds = self.bounds();
         let mut doc = (*self.doc).clone();
@@ -490,7 +496,7 @@ pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
         // foreground colour or Load Brush.
         s.tools.mixer.clean();
         s.tools.mixer.spatial = Some(load);
-        s.tools.mixer.color = Some(s.tools.foreground);
+        s.tools.mixer.color = Some(super::active_swatch(s));
         return Ok(json!({"width":64,"height":64,"color":null}));
     }
     for k in 0..3 {
@@ -500,6 +506,6 @@ pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
     s.tools.mixer.load(average);
     s.tools.mixer.spatial = Some(load);
     s.tools.mixer.pickup = None;
-    s.tools.mixer.color = Some(s.tools.foreground);
+    s.tools.mixer.color = Some(super::active_swatch(s));
     Ok(json!({"width":64,"height":64,"color":average}))
 }

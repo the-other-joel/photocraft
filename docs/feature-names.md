@@ -27,3 +27,10 @@ which ruler reflects its marks. See [Painting with nested rulers](brush-parity.m
 reflections** lets the Move tool reach the source through a reflection.
 **Make independent** gives separated copies their own embedded contents.
 See [Live symmetry on folders and Smart Objects](symmetry-rulers.md#live-symmetry-on-folders-and-smart-objects).
+
+## Drawing colors and freehand fills
+
+**Fill on release** describes the freehand Lasso option. **Freehand Fill** is
+the corresponding history entry. **Transparent paint** names the checkerboard
+control that removes coverage using the current drawing tool. See
+[Painting with two colors and transparency](drawing-colors.md).

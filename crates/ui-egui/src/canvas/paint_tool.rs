@@ -56,6 +56,8 @@ pub(crate) struct PaintStroke {
     /// A Brush or Pencil stroke in Photoshop's Clear mode (`paint_mouse::clears`, #3439): it
     /// erases, sent as `"mode": "clear"` so History names the tool rather than the Eraser.
     pub(crate) clear: bool,
+    /// The drawing color at pen-down. A shortcut during a stroke applies to the next stroke.
+    pub(super) paint_color: Option<[f32; 4]>,
     pub(super) pencil_auto_erase_chain: Option<super::strokes::PencilAutoEraseChain>,
     /// ⇧ constraint of the stroke (`stroke_constraint`).
     pub(crate) constrain: Option<crate::stroke_constraint::Axis>,
@@ -85,6 +87,7 @@ impl PaintStroke {
             released: Mods::NONE,
             erase,
             clear: false,
+            paint_color: None,
             pencil_auto_erase_chain: None,
             constrain: None,
             line: false,
@@ -375,9 +378,17 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
         return ToolAction::Done;
     }
     sync_tool_brush(app);
-    clear_off_on_background(app, tool);
+    // Keep the selected tool and its live tip. A transparent Mixer Brush or
+    // Color Replacement stroke uses that tip in the normal erasing renderer.
+    let transparent = app.session.tools.transparent_paint
+        && matches!(tool, Tool::Brush | Tool::Pencil | Tool::MixerBrush | Tool::ColorReplacement)
+        && secondary != SecondaryUse::Erase;
+    let tool = if transparent && tool != Tool::Pencil { Tool::Brush } else { tool };
+    if !transparent {
+        clear_off_on_background(app, tool);
+    }
     // Clear mode (`~` held, or chosen in the options bar) erases with the tool's own brush.
-    let clear = clears(app, tool);
+    let clear = transparent || clears(app, tool);
     let erase = secondary == SecondaryUse::Erase || tool == Tool::Eraser || clear;
     // A 1 px pencil line depends on the pixels, not where inside the pixel the click landed
     // (#4071). Snap both ends of the stroke to the aliased tip's grid.
@@ -410,6 +421,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let tool = crate::eraser_ui::drag_tool(app, tool, mods.alt);
     let mut stroke = PaintStroke::new(tool, from.map_or([x, y], |p| [p[0], p[1]]), points, mods, erase);
     stroke.clear = clear;
+    stroke.paint_color = app.session.tools.paint_color();
     stroke.line = from.is_some();
     stroke.pen = pointer.kind == PointerKind::Pen;
     if tool == Tool::Pencil

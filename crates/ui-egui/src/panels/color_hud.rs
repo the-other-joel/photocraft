@@ -1,14 +1,14 @@
 //! Photoshop's HUD Color Picker (#6098): with a supported tool, Shift+Alt+right-click on the
 //! canvas opens a floating saturation/value square with a hue strip to its right, placed so the
 //! current colour sits under the pointer (as the reference application does).
-//! While the right button stays down, moving the pointer over the HUD picks the foreground colour
+//! While the right button stays down, moving the pointer over the HUD picks the active colour
 //! live (`tools.setColors` calls sharing the gesture's `coalesce` key, so the gesture is one history step,
 //! Rule 1); releasing the button or pressing Escape closes the HUD and keeps the colour picked so
 //! far, as in the reference application (Undo takes it back). A press outside closes it too, which is
 //! how the control channel ends a gesture it opened with `ui.pointer`.
 //!
 //! The framework's `ColorHud` draws the HUD in a popover and maps the pass pointer to a colour; this
-//! module owns the gesture's state ([`Hud`]) and writes each picked colour to the foreground.
+//! module owns the gesture's state ([`Hud`]) and writes each pick to the active well.
 
 use craft::behavior::EditEvent;
 use craft::color_ui::ui::ColorHud;
@@ -30,7 +30,7 @@ use crate::state::{Tool, UiState};
 pub struct Hud {
     /// Where the gesture began, in screen points: the HUD opens with the starting colour here.
     pub anchor: [f32; 2],
-    /// The foreground colour when the gesture began: where the HUD opens, and the alpha it keeps.
+    /// The active colour when the gesture began: where the HUD opens, and the alpha it keeps.
     pub start: [f32; 4],
     /// Begun by a real right-press: it ends when the right button comes up. One opened through
     /// the control channel ends with its Up event instead.
@@ -45,10 +45,10 @@ pub fn is_open(ui: &UiState) -> bool {
     ui.color_hud.is_some()
 }
 
-/// Open the HUD at `at`, seeded from the current foreground colour. `hold` marks a real-mouse
+/// Open the HUD at `at`, seeded from the current active colour. `hold` marks a real-mouse
 /// gesture (see [`Hud::hold`]).
 pub fn open(app: &mut PhotocraftApp, at: [f32; 2], hold: bool) {
-    let fg = app.session.tools.foreground;
+    let fg = super::color::editing_color(app);
     app.ui.color_hud = Some(Hud { anchor: at, start: fg, hold, canvas_tool: None });
 }
 
@@ -57,7 +57,7 @@ pub(crate) fn open_for_canvas_tool(app: &mut PhotocraftApp, tool: Tool, at: egui
     let Some(active) = app.session.active() else { return };
     let (width, height) = (f64::from(active.doc.size.width), f64::from(active.doc.size.height));
     if (0.0..width).contains(&x) && (0.0..height).contains(&y) {
-        app.ui.color_hud = Some(Hud { anchor: [at.x, at.y], start: app.session.tools.foreground, hold: true, canvas_tool: Some((tool, active.doc.id)) });
+        app.ui.color_hud = Some(Hud { anchor: [at.x, at.y], start: super::color::editing_color(app), hold: true, canvas_tool: Some((tool, active.doc.id)) });
     }
 }
 
@@ -86,7 +86,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     }
     let secondary_down = ui.input(|i| i.pointer.button_down(PointerButton::Secondary));
-    let fg = app.session.tools.foreground;
+    let fg = super::color::editing_color(app);
     let mut color = Srgba::rgb(fg[0], fg[1], fg[2]);
     // A control-channel HUD ends through `release`, so its press counts as held.
     let held = if hud.hold { secondary_down } else { true };
@@ -106,7 +106,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     );
     for event in out.events.iter() {
         if let Some(picked) = event.value() {
-            set_foreground(app, [picked.r, picked.g, picked.b, hud.start[3]], event);
+            set_drawing_color(app, [picked.r, picked.g, picked.b, hud.start[3]], event);
         }
     }
     if out.closed.is_some() {
@@ -114,10 +114,15 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// One foreground-colour edit of the gesture: coalesced under the gesture's key, so the whole pick is a single
+/// One active-colour edit of the gesture: coalesced under the gesture's key, so the whole pick is a single
 /// history step (the colour is tool state, so it never touches the document).
-fn set_foreground(app: &mut PhotocraftApp, rgba: [f32; 4], event: &EditEvent<Srgba>) {
-    let mut p = json!({ "foreground": rgba });
+fn set_drawing_color(app: &mut PhotocraftApp, rgba: [f32; 4], event: &EditEvent<Srgba>) {
+    let secondary = super::color::editing_secondary(app);
+    if super::color::draws_with_color(app) {
+        super::color::activate_swatch(app, secondary);
+    }
+    let key = if secondary { "background" } else { "foreground" };
+    let mut p = json!({ key: rgba });
     if let Some(key) = crate::history_keys::coalesce("color-hud", event) {
         p["coalesce"] = json!(key);
     }
@@ -231,6 +236,30 @@ mod tests {
         button(&mut h, c, false, SHIFT_ALT);
         assert_eq!(h.state().ui.color_hud, None, "the release does not open it either");
         assert!(h.state().ui.canvas_tool_menu.is_some(), "the selection menu opens, once");
+    }
+
+    #[test]
+    fn paint_color_hud_edits_the_selected_swatch_under_transparency() {
+        let mut h = harness();
+        h.state_mut().run("tools.setColors", json!({"background": "#ff0000"})).unwrap();
+        h.state_mut().run("tools.setPaintColor", json!({"color": "secondary"})).unwrap();
+        h.state_mut().run("tools.setPaintColor", json!({"color": "transparent"})).unwrap();
+        let primary = foreground(&h);
+        let secondary = h.state().session.tools.background;
+        let at = h.state().last_canvas_rect.center();
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(1);
+        button(&mut h, at, true, SHIFT_ALT);
+        assert_eq!(h.state().ui.color_hud.unwrap().start, secondary);
+        let square = square(content(&h));
+        let pick = square.min + vec2(1.0, square.height() - 1.0);
+        h.event(egui::Event::PointerMoved(pick));
+        h.run_steps(2);
+        button(&mut h, pick, false, SHIFT_ALT);
+        assert_eq!(foreground(&h), primary);
+        let tools = &h.state().session.tools;
+        assert_ne!(tools.background, secondary);
+        assert_eq!(tools.paint_color(), Some(tools.background));
     }
 
     #[test]

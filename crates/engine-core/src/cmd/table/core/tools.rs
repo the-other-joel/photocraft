@@ -62,6 +62,37 @@ pub fn specs() -> Vec<CommandSpec> {
                 Ok(Value::Null)
             }
         ),
+        cmd!(
+            "tools.setPaintColor",
+            "Choose Drawing Color",
+            [],
+            None,
+            r#"{"color":"primary|secondary|transparent|toggleTransparency|switch"}"#,
+            always,
+            |s, p| {
+                let t = &mut s.tools;
+                match p.get("color").and_then(Value::as_str) {
+                    Some("toggleTransparency") => t.transparent_paint = !t.transparent_paint,
+                    Some("transparent") => t.transparent_paint = true,
+                    Some(choice @ ("primary" | "secondary" | "switch")) => {
+                        t.secondary_active = if choice == "switch" { !t.secondary_active } else { choice == "secondary" };
+                        t.transparent_paint = false;
+                    }
+                    _ => {
+                        return Err(crate::EngineError::BadParams {
+                            cmd: "tools.setPaintColor".into(),
+                            msg: "Choose primary, secondary, transparent, toggleTransparency or switch".into(),
+                        });
+                    }
+                }
+                let swatch = if t.secondary_active { "secondary" } else { "primary" };
+                Ok(serde_json::json!({
+                    "color": if t.transparent_paint { "transparent" } else { swatch },
+                    "swatch": swatch,
+                    "rgba": t.paint_color()
+                }))
+            }
+        ),
         cmd!("tools.swapColors", "Switch Foreground and Background Colors", [], Some("X"), "{}", always, |s, _| {
             std::mem::swap(&mut s.tools.foreground, &mut s.tools.background);
             s.tools.cmyk_roles[0].swap(0, 1);
@@ -74,6 +105,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 if !s.tools.quick_mask_on && s.tools.mask_swatches_active() { crate::ToolState::MASK_COLORS } else { crate::ToolState::PIXEL_COLORS };
             s.tools.foreground = foreground;
             s.tools.background = background;
+            s.tools.secondary_active = false;
+            s.tools.transparent_paint = false;
             s.tools.clear_role_cmyk(0);
             s.tools.clear_role_cmyk(1);
             s.tools.model_roles = [None; 2];

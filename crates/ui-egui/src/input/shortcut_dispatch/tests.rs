@@ -1333,3 +1333,39 @@ fn legacy_channel_keys_do_not_restore_a_shortcut_the_user_removed() {
     assert!(!fired[0].iter().any(|id| id == "channel.target.slot3"), "slot 3 stays without a key: {:?}", fired[0]);
     assert_eq!(fired[1], ["channel.target.slot4"], "the other legacy keys still apply");
 }
+
+#[test]
+fn transparent_paint_preserves_both_wells_and_leaves_crop_available() {
+    let mut h = harness();
+    h.state_mut().ui.tool = Tool::Brush;
+    h.run_steps(3);
+    let primary = h.state().session.tools.foreground;
+    let secondary = h.state().session.tools.background;
+    tap(&mut h, Key::X, Modifiers::NONE);
+    assert!(h.state().session.tools.secondary_active);
+    assert_eq!(h.state().session.tools.paint_color(), Some(secondary));
+    tap(&mut h, Key::C, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert!(h.state().session.tools.paint_color().is_none());
+    tap(&mut h, Key::C, Modifiers::NONE);
+    assert_eq!(h.state().session.tools.paint_color(), Some(secondary));
+    h.get_by_label("Transparent paint").click();
+    h.run_steps(4);
+    assert!(h.state().session.tools.transparent_paint);
+    h.get_by_label("Transparent paint").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.tools.paint_color(), Some(secondary));
+    tap(&mut h, Key::X, Modifiers::NONE);
+    assert_eq!(h.state().session.tools.paint_color(), Some(primary));
+    assert_eq!(h.state().session.tools.foreground, primary);
+    assert_eq!(h.state().session.tools.background, secondary);
+    let well = h.get_by_role_and_label(Role::RadioButton, "Set background color").rect();
+    let at = well.lerp_inside(vec2(0.78, 0.78));
+    click(&mut h, at);
+    assert!(h.state().session.tools.secondary_active);
+    assert!(!h.state().dialog_open(), "one click selects a color for painting");
+    h.state_mut().ui.tool = Tool::Move;
+    h.run_steps(3);
+    tap(&mut h, Key::C, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Crop);
+}

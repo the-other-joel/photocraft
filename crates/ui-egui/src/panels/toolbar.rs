@@ -3,6 +3,7 @@ use craft::behavior::IconId;
 use craft::behavior::overlay::{Align, Side};
 use craft::color_ui::ui::{PairWell, SwatchPair, Well};
 use craft::ui::buttons::{IconButton, PopupMark};
+use craft::ui::choice::{Swatch, SwatchFill};
 use craft::ui::contract::overlay::{Anchor, Place};
 use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, PopupKind, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
 use craft::ui::layout::RowAlign;
@@ -497,9 +498,7 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Photoshop's foreground / background colour chips: `SwatchPair` in host-picker mode, the
-/// foreground in front, Default Colors (D) and Switch Colors (X) over them, centred in the tool
-/// column.
+/// Keep the two wells stationary and frame the selected colour.
 fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
     let [fg, bg] = chip_colors(app);
     let wells = [
@@ -508,9 +507,9 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
     ];
     SwatchPair::new(tl!("Colors"), wells, Bind::bound(active))
         .popover(false)
-        .click_activates(false)
+        .frame_active(true)
         .default_button(tl!("Default Foreground and Background Colors (D)"))
-        .swap_button(tl!("Switch Foreground and Background Colors (X)"))
+        .swap_button(if super::color::draws_with_color(app) { tl!("Switch drawing color (X)") } else { tl!("Switch Foreground and Background Colors (X)") })
 }
 
 /// The foreground and background as the chips draw them. In a Bitmap document each is drawn as
@@ -574,24 +573,39 @@ fn grey_equivalent(session: &photocraft_engine::Session, c: [f32; 4]) -> Option<
     [r, gr, b].iter().all(|v| v.is_finite()).then(|| [r.clamp(0.0, 1.0), gr.clamp(0.0, 1.0), b.clamp(0.0, 1.0), c[3]])
 }
 
-/// The colour chips: a click on a chip opens the Color Picker for that colour (Photoshop).
+/// Click a well to draw with it. Click the active well again to edit it.
 pub(super) fn color_chips(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let mut active = Well::Primary;
+    let mut active = if app.session.tools.secondary_active { Well::Secondary } else { Well::Primary };
+    let was_transparent = app.session.tools.transparent_paint;
     let Some(out) = Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| chip_pair(app, &mut active).show(ui)).inner else { return };
-    match out.clicked {
-        Some(Well::Secondary) => {
-            crate::color_picker_ui::open(app, "background");
-        }
-        Some(_) => {
-            crate::color_picker_ui::open(app, "foreground");
-        }
-        None => {}
+    // Focus can arrive on pointer down. Wait for the click before switching so
+    // the release of the same click cannot also open the picker.
+    let moved_focus = out.activated && !ui.input(|i| i.pointer.primary_down());
+    if moved_focus || (was_transparent && out.clicked.is_some()) {
+        super::color::activate_swatch(app, out.active == Well::Secondary);
+    } else if let Some(well) = out.clicked {
+        crate::color_picker_ui::open(app, if well == Well::Secondary { "background" } else { "foreground" });
     }
     if out.swap {
-        chip_command(app, "tools.swapColors");
+        if super::color::draws_with_color(app) {
+            let _ = super::color::choose_paint(app, "switch");
+        } else {
+            chip_command(app, "tools.swapColors");
+        }
     }
     if out.defaults {
         chip_command(app, "tools.defaultColors");
+    }
+    let on = app.session.tools.transparent_paint;
+    let toggle = Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+        Swatch::with_fill(tl!("Transparent paint"), SwatchFill::Empty)
+            .toggled(Some(on))
+            .tooltip(if on { tl!("Return to the selected color (C while painting)") } else { tl!("Erase with the current brush (C while painting)") })
+            .show(ui)
+            .clicked
+    });
+    if toggle.inner == Some(true) {
+        let _ = super::color::choose_paint(app, "toggleTransparency");
     }
 }
 

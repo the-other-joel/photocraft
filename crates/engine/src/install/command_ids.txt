@@ -42,7 +42,9 @@ image.imageRotation.90cw
 image.imageRotation.90ccw
 image.adjustments.desaturate
 paint.stroke
+paint.freehandFill
 tools.setColors
+tools.setPaintColor
 tools.swapColors
 tools.defaultColors
 session.inspect

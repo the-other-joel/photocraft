@@ -155,12 +155,12 @@ pub(crate) fn dab_params(app: &PhotocraftApp, tool: Tool) -> Option<(&'static st
 }
 
 /// `paint.colorReplacement` params from the options bar (without `points`): shared by the live
-/// preview and the commit. The replacement `color` is the foreground, recorded so a replayed
+/// preview and the commit. The replacement `color` is the active swatch, recorded so a replayed
 /// stroke paints the same colour; Background Swatch sampling matches the background colour.
 pub(crate) fn color_replacement_params(app: &PhotocraftApp) -> Value {
     let o = &app.ui.tool_options;
     json!({
-        "color": app.session.tools.foreground,
+        "color": app.session.tools.paint_color().unwrap_or(app.session.tools.foreground),
         "mode": o.cr_mode,
         "sampling": o.cr_sampling,
         "limits": o.cr_limits,

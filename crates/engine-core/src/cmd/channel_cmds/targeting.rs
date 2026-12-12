@@ -233,6 +233,7 @@ pub fn follows_vector_mask_target(id: &str) -> bool {
 /// The paint and retouch tools that follow the targeted channel or mask.
 const PAINT_IDS: &[&str] = &[
     "paint.stroke",
+    "paint.freehandFill",
     "paint.pencil",
     "paint.bucket",
     "paint.gradient",

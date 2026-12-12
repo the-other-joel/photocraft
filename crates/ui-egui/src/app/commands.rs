@@ -41,6 +41,10 @@ impl PhotocraftApp {
         }
         let hint = crate::smart_objects_edit_contents_hint::before(self, id);
         let result = self.run_command(id, params);
+        if result.is_ok() && matches!(id, "tools.setPaintColor" | "tools.defaultColors") {
+            self.ui.color_panel.panel.background = self.session.tools.secondary_active;
+            self.ctx().request_repaint();
+        }
         if let (Some(documents), Ok(reply)) = (hint, &result) {
             crate::smart_objects_edit_contents_hint::after(self, documents, reply);
         }

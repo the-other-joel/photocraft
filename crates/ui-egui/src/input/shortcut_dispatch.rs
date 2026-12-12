@@ -838,6 +838,33 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             continue;
         }
         let id = f.command.id.as_str();
+        // Use the runtime's resolved commands so text fields, modal dialogs, modified
+        // keys and explicitly reassigned shortcuts keep their normal priority.
+        if f.source == FireSource::Key && f.mods == craft::keymap::Mods::NONE && crate::panels::color::draws_with_color(app) {
+            let tool = crate::tool_shortcuts::tool(id)
+                .or_else(|| crate::panels::tool_commands::ToolCommand::from_ref(&f.command).map(crate::panels::tool_commands::tool_of));
+            // Additional bindings arrive with the same command id. Preserve
+            // customized rows as a whole rather than hijacking an alternate.
+            let default_keys = |key: &str| !app.session.prefs().shortcuts.contains_key(key) && !app.session.prefs().alternate_shortcuts.contains_key(key);
+            let color = if tool.is_some_and(|t| t.key() == 'C' && default_keys(&crate::tool_shortcuts::id(t))) {
+                Some("toggleTransparency")
+            } else if id == "tools.swapColors" && default_keys(id) {
+                Some("switch")
+            } else {
+                None
+            };
+            if let Some(color) = color {
+                if f.phase == FirePhase::Press {
+                    let outcome = if ctx.data(|d| d.get_temp::<bool>(dry_run_id())).unwrap_or(false) {
+                        Outcome::Ran
+                    } else {
+                        crate::panels::color::choose_paint(app, color).map_or_else(Outcome::Failed, |()| Outcome::Ran)
+                    };
+                    record(ctx, "tools.setPaintColor", outcome);
+                }
+                continue;
+            }
+        }
         if id == crate::tool_shortcuts::PREVIEW_MODE {
             crate::tool_shortcuts::preview_mode_key(app, f.phase);
             continue;

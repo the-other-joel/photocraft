@@ -448,6 +448,7 @@ fn keeps_floating(id: &str) -> bool {
             | "brush.mixer.sample"
             | "brush.mixer.load"
             | "brush.mixer.clean"
+            | "tools.setPaintColor"
             // Hide Symmetry only hides the axis on the canvas (#17380).
             | "paint.symmetryHide"
     ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))

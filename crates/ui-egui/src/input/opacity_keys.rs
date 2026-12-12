@@ -30,7 +30,7 @@ enum Target {
     Brush {
         flow: bool,
     },
-    /// The Gradient / Paint Bucket opacity option.
+    /// The shared fill opacity of the Gradient, Paint Bucket and freehand fill.
     ToolOpacity,
     /// The Background Eraser's Tolerance option.
     BgTolerance,
@@ -43,11 +43,12 @@ enum Target {
     None,
 }
 
-fn target(tool: Tool) -> Target {
-    match tool {
+fn target(app: &PhotocraftApp) -> Target {
+    match app.ui.tool {
         Tool::Brush | Tool::Eraser | Tool::CloneStamp | Tool::HistoryBrush => Target::Brush { flow: true },
         Tool::Pencil => Target::Brush { flow: false },
         Tool::Gradient | Tool::PaintBucket => Target::ToolOpacity,
+        Tool::Lasso if app.ui.tool_options.lasso_fill_on_release => Target::ToolOpacity,
         Tool::BackgroundEraser => Target::BgTolerance,
         Tool::ColorReplacement => Target::CrTolerance,
         Tool::MagicEraser => Target::MagicEraserOpacity,
@@ -84,7 +85,7 @@ pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
         let _ = app.run("tools.setBrush", json!({ "brush": { "smoothing": { "enabled": true, "amount": amount } } }));
         return true;
     }
-    if target(app.ui.tool) == Target::None {
+    if target(app) == Target::None {
         return false;
     }
     let Some(entry) = OpacityDigit::entry(&mut app.opacity_keys, f) else { return false };
@@ -98,10 +99,11 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
     // A Pencil- or Block-mode Eraser has no build-up (its options bar disables Flow and the airbrush).
     let tool = app.ui.tool;
     let build_up = app.session.tools.brush.build_up && !crate::eraser_ui::pencil_mode(app, tool) && !crate::eraser_ui::block_mode(app, tool);
-    let shift = shift ^ (build_up && matches!(target(tool), Target::Brush { flow: true }));
-    // The Paint Bucket has no Flow: its ⇧ digits set Opacity like the plain ones (#17743).
-    let shift = shift && tool != Tool::PaintBucket;
-    match (target(app.ui.tool), shift) {
+    let target = target(app);
+    let shift = shift ^ (build_up && matches!(target, Target::Brush { flow: true }));
+    // Like the Paint Bucket (#17743), freehand fill has no Flow and takes both sets of digits.
+    let shift = shift && !(target == Target::ToolOpacity && matches!(tool, Tool::PaintBucket | Tool::Lasso));
+    match (target, shift) {
         // The Pencil has no Flow: its ⇧ digits set Opacity like the plain ones (#11967).
         (Target::Brush { flow: false }, _) | (Target::Brush { flow: true }, false) => {
             // The painting tools' Opacity fields (and `tools.setBrush`) start at 1%, so `00` sets the
@@ -121,7 +123,7 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
         // Gradient's was not measured, so it keeps the 1% the field can hold.
         (Target::ToolOpacity, false) => {
             app.ui.tool_options.fill_opacity = match tool {
-                Tool::PaintBucket if percent <= 0.0 => 100.0,
+                Tool::PaintBucket | Tool::Lasso if percent <= 0.0 => 100.0,
                 _ => percent.max(1.0),
             }
         }
@@ -203,6 +205,18 @@ mod tests {
     const FILL: usize = 3;
     const TOOL_OPACITY: usize = 4;
     const TOLERANCE: usize = 5;
+
+    #[test]
+    fn freehand_fill_takes_digits_only_while_enabled() {
+        let mut a = app(Tool::Lasso);
+        let base = snap(&a);
+        a.ui.tool_options.lasso_fill_on_release = true;
+        fire(&mut a, D::OpacityTwo, 0.0);
+        assert_snap(snap(&a), base, &[(TOOL_OPACITY, 0.2)], "fill opacity");
+        a.ui.tool_options.lasso_fill_on_release = false;
+        fire(&mut a, D::OpacitySix, 100.0);
+        assert_snap(snap(&a), base, &[(TOOL_OPACITY, 0.2), (LAYER, 0.6)], "selection mode");
+    }
 
     #[test]
     fn digit_keys_set_each_tools_value() {

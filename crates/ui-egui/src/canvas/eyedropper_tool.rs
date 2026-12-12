@@ -291,9 +291,13 @@ impl<'a> PcEyedropper<'a> {
 
     /// Writes `c` to the background or the foreground swatch, with the document's own ink values when it has them.
     fn set_color(&mut self, c: Srgba, background: bool, inks: Option<[f32; 4]>) {
-        let key = if background { "background" } else { "foreground" };
         let shape_fill = self.shape_fill;
         self.scope.with_app(|app| {
+            let secondary = !shape_fill && crate::panels::color::editing_secondary(app);
+            if !shape_fill && !background && crate::panels::color::draws_with_color(app) {
+                crate::panels::color::activate_swatch(app, secondary);
+            }
+            let key = if background || secondary { "background" } else { "foreground" };
             let mut params = json!({ key: [c.r, c.g, c.b, 1.0] });
             if let Some(inks) = inks {
                 params[format!("{key}Cmyk")] = json!(inks);

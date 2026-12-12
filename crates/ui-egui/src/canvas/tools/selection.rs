@@ -37,6 +37,8 @@ pub(crate) struct SelectionTools {
     pub(crate) marquee: MarqueeTool,
     /// The Lasso.
     pub(crate) lasso: LassoTool,
+    /// A drag keeps the action it started with, including across straight-segment clicks.
+    lasso_fill: bool,
     /// The Polygonal Lasso.
     pub(crate) polygon: PolygonLassoTool,
     /// The Magnetic Lasso.
@@ -66,6 +68,7 @@ impl Default for SelectionTools {
         Self {
             marquee,
             lasso,
+            lasso_fill: false,
             polygon,
             // PLAN: assumed `PcEdges: Default` (tools-w64).
             magnetic: MagneticLassoTool::new(PcEdges::default()),
@@ -521,13 +524,21 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, 
             // PLAN: assumed `magnetic_lasso_ui::prepare(app: &mut PhotocraftApp, tool: &mut MagneticLassoTool<PcEdges>)` (tools-w64).
             magnetic_lasso_ui::prepare(app, &mut state.magnetic);
         }
-        (
-            PcSelection::of(app),
-            tool,
-            crate::tool_feedback::selection_op(tool, app.ui.tool_options.selection_mode(tool), Mods::NONE, true),
-            constraint(app),
-            app.current_zoom(),
-        )
+        let mut probe = PcSelection::of(app);
+        if tool == Tool::Lasso && matches!(state.lasso.phase(), SelectPhase::Idle) {
+            state.lasso_fill = app.ui.tool_options.lasso_fill_on_release;
+        }
+        let bar = if tool == Tool::Lasso && state.lasso_fill {
+            // The existing selection clips the paint in the engine. Hide it only from the
+            // gesture's hit test so a stroke inside it can never move the outline or pixels.
+            probe.selection = None;
+            probe.has_selection = false;
+            probe.piece = None;
+            SelectionOperation::New
+        } else {
+            crate::tool_feedback::selection_op(tool, app.ui.tool_options.selection_mode(tool), Mods::NONE, true)
+        };
+        (probe, tool, bar, constraint(app), app.current_zoom())
     });
     if zoom == 1.0
         && matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
@@ -710,6 +721,9 @@ impl CanvasTool for SelectionPass<'_> {
     }
 
     fn command_form(&self) -> ToolPath {
+        if self.which == Which::Lasso && self.state.borrow().lasso_fill {
+            return ToolPath::Freehand("paint.freehandFill takes the closed outline as points");
+        }
         self.with(|t| t.command_form())
     }
 }
@@ -957,6 +971,10 @@ mod polygon_lasso_click_inside_selection_tests;
 #[path = "lasso_backspace_drag_tests.rs"]
 mod lasso_backspace_drag_tests;
 
+#[cfg(test)]
+#[path = "freehand_fill_tests.rs"]
+mod freehand_fill_tests;
+
 /// Turns what the selection tools reported during the run into engine commands, in order. Each tool's events are
 /// taken once, so a second pass in the same frame finds nothing left to run.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _response: &ToolHostResponse) {
@@ -997,7 +1015,19 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
         apply(app, &mut state.lock_prompted, marquee, event);
     }
     for event in state.lasso.take_events() {
-        apply(app, &mut state.lock_prompted, Tool::Lasso, event);
+        if !state.lasso_fill {
+            apply(app, &mut state.lock_prompted, Tool::Lasso, event);
+        } else if let SelectEvent::Commit { shape: SelectionShape::Polygon(points), .. } = event {
+            // A plain click can emit Deselect from the framework. Only a completed outline
+            // counts here, and a single command owns both the fill and its undo.
+            let points: Vec<[f64; 2]> = points.into_iter().map(|p| [p.x, p.y]).collect();
+            let options = &app.ui.tool_options;
+            let params = json!({
+                "points": points, "antiAlias": options.anti_alias, "opacity": options.fill_opacity / 100.0,
+                "target": crate::canvas::strokes::paint_target(app)
+            });
+            run(app, "paint.freehandFill", params);
+        }
     }
     for event in state.polygon.take_events() {
         apply(app, &mut state.lock_prompted, Tool::PolygonLasso, event);

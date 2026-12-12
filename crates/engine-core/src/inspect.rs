@@ -21,6 +21,11 @@ pub fn session(s: &Session) -> Value {
         })).collect::<Vec<_>>(),
         "foreground": s.tools.foreground,
         "background": s.tools.background,
+        "paintColor": {
+            "swatch": if s.tools.secondary_active { "secondary" } else { "primary" },
+            "transparent": s.tools.transparent_paint,
+            "rgba": s.tools.paint_color(),
+        },
         // History panel › History Options… (`history.options`).
         "historyOptions": crate::history_options_cmds::current(s),
     })

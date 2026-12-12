@@ -93,7 +93,7 @@ pub(crate) fn panel_key(app: &PhotocraftApp) -> u64 {
 
 /// The Swatches panel body.
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let foreground = Srgba::from_array(app.session.tools.foreground);
+    let foreground = Srgba::from_array(super::color::editing_color(app));
     let converter = cmyk_converter(app);
     let out = {
         let mut panel = SwatchesPanel::new(&app.session.presets().swatches, Bind::bound(&mut app.ui.swatches), foreground);
@@ -110,12 +110,16 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// A swatch was clicked: select it and set the foreground, or the background with Alt or Cmd/Ctrl held.
+/// A swatch was clicked: select it and set the active drawing colour, or the background with Alt or Cmd/Ctrl held.
 pub(crate) fn apply_used(app: &mut PhotocraftApp, at: SwatchAt, background: bool) {
     let name = app.session.presets().swatches.get(at.group).and_then(|g| g.entries.get(at.index)).map(|e| e.name.clone());
     if let Some(name) = name {
         app.ui.swatches.selection = Selection::single(SwatchKey::Swatch(name.clone()));
-        use_swatch(app, &name, background);
+        let secondary = super::color::editing_secondary(app);
+        if !background && super::color::draws_with_color(app) {
+            super::color::activate_swatch(app, secondary);
+        }
+        use_swatch(app, &name, background || secondary);
     }
 }
 
@@ -310,7 +314,7 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 /// Runs a fired command of the Swatches menu; false for another set's command.
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
     let Some(command) = SwatchesCommand::from_ref(command) else { return false };
-    let foreground = Srgba::from_array(app.session.tools.foreground);
+    let foreground = Srgba::from_array(super::color::editing_color(app));
     let (swatch_words, _) = words(ctx);
     let out = SwatchesMenu::run_command(&app.session.presets().swatches, &mut app.ui.swatches, command, foreground, &swatch_words);
     if let Some(edit) = out.edit {

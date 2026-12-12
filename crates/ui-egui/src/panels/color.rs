@@ -9,6 +9,47 @@ use serde_json::json;
 
 use super::PhotocraftApp;
 
+/// Use the drawing shortcuts only where a stroke or fill uses the selected paint.
+pub(crate) fn draws_with_color(app: &PhotocraftApp) -> bool {
+    use crate::state::Tool;
+    match app.ui.tool {
+        Tool::Brush | Tool::Pencil | Tool::MixerBrush | Tool::ColorReplacement => true,
+        Tool::PaintBucket => !app.ui.tool_options.bucket_fill_pattern,
+        Tool::Lasso => app.ui.tool_options.lasso_fill_on_release,
+        _ => false,
+    }
+}
+
+/// Colour edits made while painting follow the selected well, even underneath transparency.
+pub(crate) fn editing_secondary(app: &PhotocraftApp) -> bool {
+    draws_with_color(app) && app.session.tools.secondary_active
+}
+
+pub(crate) fn editing_color(app: &PhotocraftApp) -> [f32; 4] {
+    if editing_secondary(app) { app.session.tools.background } else { app.session.tools.foreground }
+}
+
+/// Select a paint source independently of either stored colour.
+pub(crate) fn choose_paint(app: &mut PhotocraftApp, color: &str) -> Result<(), String> {
+    app.run("tools.setPaintColor", json!({ "color": color }))?;
+    app.ui.status = if app.session.tools.transparent_paint {
+        tl!("Drawing with transparency")
+    } else if app.session.tools.secondary_active {
+        tl!("Drawing with the background color")
+    } else {
+        tl!("Drawing with the foreground color")
+    }
+    .to_owned();
+    app.ui.status_error = false;
+    Ok(())
+}
+
+pub(crate) fn activate_swatch(app: &mut PhotocraftApp, background: bool) {
+    if app.session.tools.transparent_paint || background != app.session.tools.secondary_active {
+        let _ = choose_paint(app, if background { "secondary" } else { "primary" });
+    }
+}
+
 /// The Color tab: the panel in the view its panel menu picked (#6000).
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let colors = [srgba(app.session.tools.foreground), srgba(app.session.tools.background)];
@@ -23,10 +64,19 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let _ = MemoView::new("color-panel", props, color_view).show(ui);
     for event in sent {
         match event {
-            ColorEvent::State(state) => app.ui.color_panel.take(state, alpha),
+            ColorEvent::State(state) => {
+                if state.background != app.ui.color_panel.panel.background {
+                    activate_swatch(app, state.background);
+                }
+                app.ui.color_panel.take(state, alpha);
+            }
             ColorEvent::Edit(target, event) => set_color(app, target, &event),
             ColorEvent::PickColor(target) => {
-                crate::color_picker_ui::open(app, target_name(target));
+                if app.session.tools.transparent_paint {
+                    activate_swatch(app, target == PanelTarget::Background);
+                } else {
+                    crate::color_picker_ui::open(app, target_name(target));
+                }
             }
             ColorEvent::AddToSwatches(target) => {
                 let color = colors[usize::from(target == PanelTarget::Background)];
@@ -83,6 +133,7 @@ fn color_view(props: &mut ColorProps<'_>, ui: &mut egui::Ui) {
 /// to the current one runs nothing, so it leaves no empty history step.
 fn set_color(app: &mut PhotocraftApp, target: PanelTarget, event: &EditEvent<PickedColor>) {
     let Some(picked) = event.landed() else { return };
+    activate_swatch(app, target == PanelTarget::Background);
     let c = picked.color;
     let now = match target {
         PanelTarget::Background => app.session.tools.background,

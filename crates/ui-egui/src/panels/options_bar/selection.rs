@@ -10,7 +10,7 @@ use craft::imaging::ui::select::{SelectionOpWords, selection_operations};
 use craft::ui::bars::ConstraintFields;
 use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::choice::{Checkbox, Segmented};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
@@ -498,6 +498,28 @@ fn hint(ui: &mut egui::Ui, text: String) {
 /// The lassos: operations, Feather, Anti-alias, the Magnetic Lasso's settings, Select and Mask and
 /// the hint for what is being drawn.
 fn lasso(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
+    if tool == Tool::Lasso {
+        let enabled = !app.canvas_tools.selection.outline_open();
+        if let Some(next) = check(ui, label("Fill on release"), app.ui.tool_options.lasso_fill_on_release, enabled) {
+            app.ui.tool_options.lasso_fill_on_release = next;
+        }
+        divider(ui);
+        if app.ui.tool_options.lasso_fill_on_release {
+            let opacity = crate::tools::option_cells::number(label("Opacity"), bind_tracked!(app.ui.tool_options => fill_opacity), 1.0..=100.0)
+                .whole()
+                .unit("%")
+                .popup_slider()
+                .tooltip(tl!("Set opacity for fill"))
+                .show(ui);
+            if let Some(alert) = opacity.out_of_range {
+                crate::tools::option_cells::range_alert(app, ui, &alert);
+            }
+            anti_alias(app, ui, true);
+            divider(ui);
+            hint(ui, tl!("Release to close the outline · Esc cancels").to_owned());
+            return;
+        }
+    }
     operation_segments(app, ui, true);
     divider(ui);
     feather(app, ui);

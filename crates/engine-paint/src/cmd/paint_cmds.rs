@@ -62,17 +62,26 @@ fn fill_mode(p: &Value, cmd: &str, clear: bool) -> Result<FillMode> {
 /// The reference's alert for a Paint Bucket click in a Bitmap document (#12536).
 pub const BITMAP_REFUSAL: &str = "Could not use the paint bucket because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
 
+pub(crate) fn bucket_source(p: &Value) -> &str {
+    p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str).unwrap_or("foreground")
+}
+
 fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
-    let fg = s.tools.foreground;
+    let source = bucket_source(p);
+    let fg = s.tools.paint_color().unwrap_or(s.tools.foreground);
     let c = color(p.get("color"), fg);
     let (x, y) = (f(p, "x", 0.0).floor() as i32, f(p, "y", 0.0).floor() as i32);
     let (tol, contiguous, aa) = (f(p, "tolerance", 32.0), b(p, "contiguous", true), b(p, "antiAlias", true));
     let opacity = opacity(p, "paint.bucket")?;
-    let mode = fill_mode(p, "paint.bucket", true)?;
+    let mut mode = fill_mode(p, "paint.bucket", true)?;
     let all = b(p, "sampleAllLayers", false) && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
     // Before the region, the target and the document copy: a Bitmap click changes nothing.
     if s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Bitmap) {
         return Err(EngineError::Other(BITMAP_REFUSAL.into()));
+    }
+    if source == "foreground" && crate::brush_cmds::transparent_paint(s, p) {
+        crate::brush_cmds::check_transparent_paint(s, p)?;
+        mode = FillMode::Clear;
     }
     // Other visible layers can define the region, but the fill still writes only to the target.
     let region = if all {
@@ -84,7 +93,6 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         None
     };
     // Fill source: foreground colour (default) or a pattern (the Paint Bucket "Fill" dropdown).
-    let source = p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str).unwrap_or("foreground");
     let pattern = if source == "pattern" {
         let pat = crate::pattern_cmds::resolve_param(s, "paint.bucket", p)?;
         // Through the grey profile where Edit › Fill and a pattern fill layer paint so (#14975).
@@ -101,7 +109,7 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     let inks = if source != "foreground" {
         None
     } else if p.get("color").is_none_or(Value::is_null) {
-        s.tools.picked_role_cmyk(0)
+        s.tools.picked_role_cmyk(usize::from(s.tools.secondary_active))
     } else {
         s.tools.matching_cmyk([c[0], c[1], c[2]])
     }
@@ -369,7 +377,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Paint Bucket",
             menu: &[],
             shortcut: None,
-            params: r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"contents":"foreground|pattern"="foreground","color":"#rrggbb"=foreground,"pattern":id|name (contents=pattern),"scale":%=100,"angle":deg,"opacity":1..100=100,"mode":"normal|multiply|…|behind (fills only transparency)|clear (erases the filled area)"="normal","target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+            params: r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"contents":"foreground|pattern"="foreground","color":"#rrggbb"|"transparent"=active drawing color (transparent erases),"pattern":id|name (contents=pattern),"scale":%=100,"angle":deg,"opacity":1..100=100,"mode":"normal|multiply|…|behind (fills only transparency)|clear (erases the filled area)"="normal","target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
             enabled: crate::cmd::has_paintable,
             run: bucket,
             journal: true,

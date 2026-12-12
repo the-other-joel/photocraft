@@ -98,6 +98,22 @@ fn mode_right_click(h: &mut Harness<'static, Box<PhotocraftApp>>, mods: Modifier
 }
 
 #[test]
+fn transparent_paint_erases_with_a_mixer_tip_without_switching_tools() {
+    let mut h = harness(None);
+    let (a, b) = drag(&mut h, PointerButton::Primary);
+    let mid = a + (b - a) * 0.5;
+    let painted = alpha_at(&h, mid);
+    assert!(painted > 0.9);
+    h.state_mut().ui.tool = Tool::MixerBrush;
+    h.state_mut().run("tools.setPaintColor", json!({"color": "transparent"})).unwrap();
+    h.run_steps(3);
+    drag(&mut h, PointerButton::Primary);
+    assert!(alpha_at(&h, mid) < painted);
+    assert_eq!(h.state().ui.tool, Tool::MixerBrush);
+    assert!(!h.state().ui.tool_options.brush_clear);
+}
+
+#[test]
 fn shift_right_mode_picker_selects_journals_and_clear_erases() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("erase"));

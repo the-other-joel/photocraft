@@ -398,6 +398,10 @@ fn next_snapshots_generation() -> u64 {
 pub struct ToolState {
     pub foreground: [f32; 4],
     pub background: [f32; 4],
+    /// Which stored swatch supplies paint, even while the transparent override is on.
+    pub secondary_active: bool,
+    /// Remove coverage with the selected tip without losing the two stored colours.
+    pub transparent_paint: bool,
     /// Tracked, so a view that shows the brush keys on its revision: every write through `&mut` moves it.
     pub brush: craft_tracked::Tracked<photocraft_paint::BrushSettings>,
     /// Brush presets (built-ins plus user presets; see `brush.presets.*`), tracked as the brush is.
@@ -469,6 +473,11 @@ pub type CmykRoles = [CmykPair; 2];
 /// Native CMYK inks of one foreground/background pair.
 pub type CmykPair = [Option<([f32; 3], [f32; 4])>; 2];
 impl ToolState {
+    /// None denotes erasing. Painting with zero-alpha RGBA would leave the destination intact.
+    pub fn paint_color(&self) -> Option<[f32; 4]> {
+        (!self.transparent_paint).then_some(if self.secondary_active { self.background } else { self.foreground })
+    }
+
     /// How many CMYK picks are remembered.
     pub const CMYK_PICKS: usize = 8;
 
@@ -620,6 +629,8 @@ impl Default for ToolState {
         Self {
             foreground: Self::PIXEL_COLORS[0],
             background: Self::PIXEL_COLORS[1],
+            secondary_active: false,
+            transparent_paint: false,
             // Photoshop's Brush tool starts at 10 % Smoothing.
             brush: craft_tracked::Tracked::new(photocraft_paint::BrushSettings {
                 smoothing: photocraft_paint::brush::Smoothing { amount: 0.1, ..Default::default() },

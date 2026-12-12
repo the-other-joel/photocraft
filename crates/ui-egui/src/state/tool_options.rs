@@ -200,6 +200,8 @@ pub struct ToolOptions {
     pub tolerance: f32,
     pub contiguous: bool,
     pub anti_alias: bool,
+    /// Freehand Lasso only. Paint the outline's interior instead of selecting it.
+    pub lasso_fill_on_release: bool,
     /// Sample All Layers, kept per tool as in Photoshop (#5524). Stored under a new key, so the
     /// single shared `sample_all_layers` of older preferences is ignored on load.
     pub sample_all: SampleAllLayers,
@@ -808,6 +810,7 @@ impl Default for ToolOptions {
             tolerance: 32.0,
             contiguous: true,
             anti_alias: true,
+            lasso_fill_on_release: false,
             sample_all: SampleAllLayers::default(),
             selection_modes: BTreeMap::new(),
             object_finder: true,

@@ -46,6 +46,7 @@ pub const COLOR_REPLACEMENT_COMPOSITE: &str = "Could not use the Color Replaceme
 /// Commands that paint on, or move, the target layer.
 const GATED: &[&str] = &[
     "paint.stroke",
+    "paint.freehandFill",
     "paint.pencil",
     "paint.mixerBrush",
     "paint.colorReplacement",

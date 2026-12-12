@@ -21,6 +21,89 @@ fn same_pixels(a: &Surface, b: &Surface, r: Rect) -> bool {
 }
 
 #[test]
+fn transparent_paint_uses_the_same_tip_live_and_on_commit_then_restores_secondary() {
+    for cmd in ["paint.stroke", "paint.pencil"] {
+        let mut s = session(60, 32);
+        s.execute("tools.setColors", json!({"foreground": "#ff0000", "background": "#0000ff"})).unwrap();
+        let colors = (s.tools.foreground, s.tools.background);
+        s.execute("tools.setPaintColor", json!({"color": "secondary"})).unwrap();
+        let mut p = json!({"points": [[5,16], [55,16]], "size": 12, "hardness": 1.0, "smoothing": false, "seed": 5});
+        s.execute(cmd, p.clone()).unwrap();
+        assert_eq!(rgba(&s, 30, 16), colors.1);
+
+        s.execute("tools.setPaintColor", json!({"color": "toggleTransparency"})).unwrap();
+        p["opacity"] = json!(0.5);
+        if cmd == "paint.pencil" {
+            p["autoErase"] = json!(true);
+        }
+        let live = LiveStroke::begin_with(&s, cmd, &p).unwrap();
+        let shown = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap();
+        s.execute(cmd, p).unwrap();
+        let alpha = rgba(&s, 30, 16)[3];
+        assert!(alpha > 0.0 && alpha < 1.0, "{cmd} should erase at partial opacity, got alpha {alpha}");
+        assert!(same_pixels(shown, &surface(&s), Rect::new(0, 0, 60, 32)));
+
+        s.execute("tools.setPaintColor", json!({"color": "toggleTransparency"})).unwrap();
+        assert_eq!((s.tools.foreground, s.tools.background), colors);
+        assert_eq!(s.tools.paint_color(), Some(colors.1));
+    }
+}
+
+#[test]
+fn transparent_paint_refuses_locked_alpha_without_changing_the_eraser() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 20, "height": 20, "background": "white"})).unwrap();
+    s.execute("tools.setColors", json!({"background": "#ff0000"})).unwrap();
+    s.execute("tools.setPaintColor", json!({"color": "transparent"})).unwrap();
+    let p = json!({"points": [[10, 10]], "size": 10, "hardness": 1.0});
+    let before = surface(&s);
+    for cmd in ["paint.stroke", "paint.pencil", "paint.mixerBrush", "paint.colorReplacement"] {
+        assert!(s.execute(cmd, p.clone()).is_err(), "{cmd}");
+    }
+    assert!(s.execute("paint.bucket", json!({"x": 10, "y": 10})).is_err());
+    assert!(same_pixels(&before, &surface(&s), Rect::new(0, 0, 20, 20)));
+    s.execute("paint.stroke", json!({"points": [[10, 10]], "erase": true, "size": 10, "hardness": 1.0})).unwrap();
+    assert_eq!(rgba(&s, 10, 10), s.tools.background);
+}
+
+#[test]
+fn transparent_paint_switches_and_refusals_preserve_floating_pixels() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 40, "background": "white"})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("tools.setPaintColor", json!({"color": "secondary"})).unwrap();
+    s.execute("tools.setPaintColor", json!({"color": "toggleTransparency"})).unwrap();
+    for cmd in ["paint.freehandFill", "paint.stroke", "paint.pencil", "paint.mixerBrush", "paint.colorReplacement", "paint.bucket"] {
+        let p = if cmd == "paint.bucket" { json!({"x": 26, "y": 12}) } else { json!({"points": [[25,10], [35,10], [35,20]]}) };
+        assert!(s.execute(cmd, p).is_err(), "{cmd}");
+        let st = s.active().unwrap();
+        assert_eq!(crate::float_cmds::floating(st).map(|f| f.offset), Some((15, 0)), "{cmd}");
+        assert!(std::sync::Arc::ptr_eq(&before, &st.doc));
+        assert_eq!(st.history.past_len(), steps);
+    }
+}
+
+#[test]
+fn freehand_fill_and_transparent_strokes_reject_malformed_targets_instead_of_editing_pixels() {
+    let mut s = session(32, 32);
+    s.execute("paint.stroke", json!({"points": [[8, 8]], "size": 10})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    for target in [json!({"channel": -1}), json!({"channel": "0"}), json!("vectorMask"), json!({"mask": true})] {
+        let p = json!({"points": [[1,1], [25,1], [25,25], [1,25]], "target": target});
+        assert!(s.execute("paint.freehandFill", p).is_err(), "{target}");
+        let stroke = json!({"points": [[8,8]], "color": "transparent", "target": target});
+        assert!(LiveStroke::begin(&s, &stroke).is_err(), "{target}");
+        assert!(s.execute("paint.stroke", stroke).is_err(), "{target}");
+    }
+    assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
+#[test]
 fn stroke_backwards_compatible() {
     let mut s = session(80, 40);
     let r = s.execute("paint.stroke", json!({"points": [[4, 20], [60, 20]], "size": 6, "color": "#0000ff"})).unwrap();
@@ -1935,4 +2018,74 @@ fn color_replacement_and_background_eraser_keep_the_corners_of_a_fast_stroke() {
         assert!(same_pixels(&paint(cmd, true), &paint(cmd, false), all), "{cmd}: Smoothing at 0 % changed the stroke");
     }
     assert!(!same_pixels(&paint("paint.stroke", true), &paint("paint.stroke", false), all), "the Brush rounds the corners");
+}
+
+#[test]
+fn freehand_fill_closes_in_the_active_color_and_erases_inside_the_existing_selection() {
+    let mut s = session(32, 32);
+    s.tools.background = [0., 0., 1., 1.];
+    s.execute("tools.setPaintColor", json!({"color":"secondary"})).unwrap();
+    s.execute("select.rect", json!({"x":8,"y":4,"width":12,"height":18})).unwrap();
+    let selection = s.active().unwrap().doc.selection.clone().unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let mut params = json!({"points":[[3,3],[28,3],[28,25],[3,25]]});
+    s.execute("paint.freehandFill", params.clone()).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    let blue = rgba(&s, 12, 11);
+    assert!(blue[2] > 0.9 && blue[0] < 0.1 && blue[3] > 0.9);
+    assert_eq!(rgba(&s, 6, 11)[3], 0.0);
+    s.execute("tools.setPaintColor", json!({"color":"transparent"})).unwrap();
+    params["opacity"] = json!(0.5);
+    s.execute("paint.freehandFill", params).unwrap();
+    assert!((0.48..0.52).contains(&rgba(&s, 12, 11)[3]));
+    let doc = &s.active().unwrap().doc;
+    assert!(same_pixels(&selection, doc.selection.as_ref().unwrap(), doc.bounds()));
+    s.undo();
+    assert_eq!(rgba(&s, 12, 11), blue);
+}
+
+#[test]
+fn freehand_fill_combines_the_whole_ruler_branch_once_per_gesture() {
+    use photocraft_doc::Layer;
+
+    let mut s = session(100, 40);
+    let (folder, ink) = s
+        .edit("Draw", |doc, active| {
+            let ink = Layer::raster("Ink", doc.pixel_format());
+            let id = ink.id;
+            let group = Layer::group("Arm", vec![ink]);
+            *active = Some(id);
+            Ok((doc.insert_above(None, group), id))
+        })
+        .unwrap();
+    for (owner, x, add) in [(folder, 50, false), (ink, 30, true)] {
+        s.execute("paint.setSymmetry", json!({"owner":owner.0,"history":true,"mode":"vertical","center":[x,20],"add":add})).unwrap();
+    }
+    s.execute("paint.freehandFill", json!({"points":[[12,8],[18,8],[18,18],[12,18]]})).unwrap();
+    let copies = [15, 45, 55, 85];
+    assert!(copies.iter().all(|&x| rgba(&s, x, 12)[3] > 0.9));
+    s.undo();
+    assert!(copies.iter().all(|&x| rgba(&s, x, 12)[3] == 0.0));
+    // A shape straddling its own axis must not darken where the two copies coincide.
+    s.execute("paint.freehandFill", json!({"points":[[27,8],[33,8],[33,18],[27,18]],"opacity":0.5})).unwrap();
+    for x in [30, 70] {
+        assert!((0.48..0.52).contains(&rgba(&s, x, 12)[3]));
+    }
+}
+
+#[test]
+fn freehand_fill_controls_edge_coverage_and_rejects_empty_gestures_without_history() {
+    let mut s = session(32, 32);
+    let steps = s.active().unwrap().history.past_len();
+    for points in [json!([[1, 1], [2, 2]]), json!([[1, 3], [9, 3], [20, 3]]), json!([[1, 1], [2, 4], null, [7, 2]])] {
+        assert!(s.execute("paint.freehandFill", json!({"points":points})).is_err());
+    }
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    let mut params = json!({"points":[[4.25,4],[20,4],[20,20],[4.25,20]]});
+    s.execute("paint.freehandFill", params.clone()).unwrap();
+    let soft = rgba(&s, 4, 8)[3];
+    s.undo();
+    params["antiAlias"] = json!(false);
+    s.execute("paint.freehandFill", params).unwrap();
+    assert!(soft > 0.0 && soft < rgba(&s, 4, 8)[3]);
 }

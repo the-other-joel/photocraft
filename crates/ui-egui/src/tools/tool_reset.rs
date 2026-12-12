@@ -270,7 +270,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         }
         // The single-pixel marquees are never anti-aliased: Feather is their only option.
         Tool::SingleRowMarquee | Tool::SingleColumnMarquee => reset!(feather),
-        Tool::Lasso | Tool::PolygonLasso => reset!(feather, anti_alias),
+        Tool::Lasso => reset!(feather, anti_alias, lasso_fill_on_release, fill_opacity),
+        Tool::PolygonLasso => reset!(feather, anti_alias),
         Tool::MagneticLasso => reset!(feather, anti_alias, magnetic),
         Tool::MagicWand => reset!(tolerance, anti_alias, contiguous, magic_wand_sample_size),
         Tool::QuickSelection => reset!(enhance_edge, quick_selection_mode),

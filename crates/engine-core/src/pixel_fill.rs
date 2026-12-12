@@ -296,6 +296,11 @@ pub fn fill_color(surf: &mut Surface, area: Rect, color: [f32; 4], sel: Option<&
     )
 }
 
+/// Erase through a temporary coverage mask, preserving the document selection.
+pub fn erase_mask(surf: &mut Surface, area: Rect, coverage: &Surface) -> Result<()> {
+    crate::pixels::try_clear_surface(surf, area, Some(coverage))
+}
+
 /// Reuse Edit › Fill's compositing for Edit › Stroke. The stroke's rasterized band
 /// is already a grayscale coverage mask; opacity, blend modes and alpha locking
 /// must behave identically for both commands at 8/16/32-bit depth.

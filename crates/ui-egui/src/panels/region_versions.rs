@@ -128,7 +128,8 @@ pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
     let place = (app.session.active().is_some(), app.services.files.is_some(), crate::menus::is_enabled(app, super::toolbar::PLACE_IMAGE));
     // The chips show `chip_colors`, which also follows the document mode and the channel targeted, none of which runs a command.
     let chips = super::toolbar::chip_colors(app).map(|c| c.map(f32::to_bits));
-    chrome(app, (colours(app), chips, quick_mask, app.ui.view.screen_mode, place))
+    let paint = (app.session.tools.secondary_active, app.session.tools.transparent_paint, super::color::draws_with_color(app));
+    chrome(app, (colours(app), chips, paint, quick_mask, app.ui.view.screen_mode, place))
 }
 
 /// The version of the toolbar's group view, which the dock keys the toolbar's column by: the rail's slots (in the
@@ -247,7 +248,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "paragraph" => version(app, (type_defaults(app), text_target(app))),
         "glyphs" => settings(app, (text_target(app), crate::type_tool::families_key(), super::type_panels_ui::glyphs::panel_key(app))),
         "color" => settings(app, (colours(app), super::color::panel_key(app))),
-        "swatches" => settings(app, (colours(app), super::swatches_ui::panel_key(app))),
+        "swatches" => settings(app, (colours(app), super::color::editing_secondary(app), super::swatches_ui::panel_key(app))),
         "gradients" => settings(app, (colours(app), super::preset_browser::panel_key(app, id))),
         "patterns" | "styles" | "shapes" | "toolPresets" => settings(app, super::preset_browser::panel_key(app, id)),
         // With a gradient fill layer selected, the editor shows that layer's Properties.
