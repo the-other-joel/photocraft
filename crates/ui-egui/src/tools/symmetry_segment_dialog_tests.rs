@@ -176,3 +176,36 @@ fn cancel_and_escape_leave_the_symmetry_and_the_history_as_they_were() {
         assert_eq!(history(&h), past, "{leave}");
     }
 }
+
+#[test]
+fn extended_segments_keep_the_clicked_owner_and_parent_and_show_every_guide() {
+    use craft::behavior::{
+        CanvasView,
+        kurbo::{Point, Size},
+    };
+    use photocraft_engine::symmetry_cmds::ruler_parent;
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.groupLayers", json!({})).unwrap();
+    let folder = app.session.active().unwrap().active_layer.unwrap();
+    let parent = app.run("paint.setSymmetry", json!({"mode":"vertical","owner":folder.0,"history":true})).unwrap();
+    app.run("layer.select", json!({"layer":layer.0,"mode":"replace"})).unwrap();
+    super::place_ruler(app, "radial", Some(layer), true).unwrap();
+    h.run_steps(4);
+    type_and_tab(&mut h, "19");
+    press(&mut h, "OK");
+    let app = h.state_mut();
+    if super::in_box(app) {
+        crate::transform_tool::commit(app);
+    }
+    let active = app.session.active().unwrap();
+    let name = app.ui.selected_path.as_ref().unwrap();
+    assert_eq!(ruler_parent(&active.doc, name).as_deref(), parent["path"].as_str());
+    let saved = active.doc.paths.iter().find(|p| &p.name == name).unwrap();
+    assert_eq!(saved.symmetry.as_ref().unwrap().ruler.as_ref().unwrap().owner, Some(layer));
+    let view = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.)), Point::new(400., 300.), 1.);
+    let axis = super::shown_guides(app).unwrap().find(|(n, g)| n.as_ref() == Some(name) && !g.reflected).unwrap().1.axis;
+    assert_eq!(super::guide_paths(axis, Size::new(800., 600.), &view).len(), 19);
+}

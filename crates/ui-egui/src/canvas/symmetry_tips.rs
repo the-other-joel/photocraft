@@ -83,6 +83,81 @@ fn copies(app: &PhotocraftApp, st: &DocState, symmetry: Option<&StrokeSymmetry>,
     unique
 }
 
+/// Outline copies use the same pen-down branch as the eventual Lasso fill.
+/// Stream one curve at a time so dense freehand samples never need a point
+/// array per spoke. A live ancestor can clip the curve to a single sector.
+pub(super) fn fill_outlines(app: &PhotocraftApp, points: &[[f64; 2]], mut draw: impl FnMut(&[Point])) {
+    use photocraft_doc::live_symmetry::Placement;
+    use photocraft_engine::symmetry_cmds::PaintingSymmetry;
+    let Some(st) = app.session.active().filter(|s| s.symmetry.is_some()) else { return };
+    let Some(&start) = points.first() else { return };
+    let channel = photocraft_engine::channel_cmds::edits_channel(&app.session);
+    let layer = if channel { None } else { st.active_layer };
+    let Ok(symmetry) = resolve_stroke(st, layer, start) else { return };
+    let mut levels = Vec::new();
+    if let Some(id) = layer
+        && mask_view_cmds::current(st).is_none_or(|view| view.mode != MaskViewMode::Gray)
+        && walk_live(&st.doc, id, |owner, _, maps| {
+            if !maps.is_empty() && (owner.id != id || strokes::paint_target_for_document(app, st) != "mask") {
+                levels.push(maps);
+            }
+        })
+        .is_err()
+    {
+        return;
+    }
+    let mut transforms = match symmetry {
+        Some(StrokeSymmetry::Mirrors(maps)) => maps,
+        Some(StrokeSymmetry::Plain(PaintingSymmetry::Preset(p, _))) => p.transforms(),
+        _ => Vec::new(),
+    };
+    if levels.is_empty() && transforms.is_empty() {
+        return;
+    }
+    transforms.push(Affine::IDENTITY);
+    type Outline<'a> = (Affine, Vec<(Affine, &'a Placement)>);
+    let mut copies: Vec<Outline<'_>> = transforms.into_iter().map(|m| (m, vec![])).collect();
+    for placements in levels.iter().rev() {
+        let mut next = Vec::new();
+        for (map, clips) in copies {
+            for p in placements {
+                let composed = p.map.mul(&map);
+                if next.iter().any(|(m, _)| photocraft_geom::symmetry::same_transform(m, &composed)) {
+                    continue;
+                }
+                let mut checks = clips.clone();
+                if p.region != photocraft_doc::LiveRegion::Entire {
+                    checks.push((map, p));
+                }
+                next.push((composed, checks));
+            }
+        }
+        copies = next;
+    }
+    let mut path = Vec::with_capacity(points.len());
+    for (map, clips) in copies {
+        if photocraft_geom::symmetry::same_transform(&map, &Affine::IDENTITY) {
+            continue;
+        }
+        for &[x, y] in points {
+            let point = DocPoint::new(x, y);
+            if clips.iter().all(|(before, p)| p.includes(before.apply(point))) {
+                let q = map.apply(point);
+                path.push(Point::new(q.x, q.y));
+            } else {
+                if path.len() > 1 {
+                    draw(&path);
+                }
+                path.clear();
+            }
+        }
+        if path.len() > 1 {
+            draw(&path);
+        }
+        path.clear();
+    }
+}
+
 /// A channel has no owning layer. Layer and folder masks keep their owner.
 pub(super) fn at_press(app: &PhotocraftApp, st: &photocraft_engine::DocState, point: [f64; 2]) -> Option<StrokeSymmetry> {
     let layer = if photocraft_engine::channel_cmds::edits_channel(&app.session) { None } else { st.active_layer };

@@ -1,35 +1,30 @@
-//! Independent straight rulers share the document's existing saved symmetry paths.
+//! Independent and nested rulers share the document's existing saved symmetry paths.
 use super::{
-    DocState, EngineError, NamedPath, PaintingSymmetry, Path, PresetSymmetry, Result, SYMMETRY_PATH, Session, SymmetryMode, Value, is_symmetry_of, json,
-    preset_box_path, preset_of_path, symmetry_step,
+    DocState, EngineError, NamedPath, PaintingSymmetry, Path, PresetSymmetry, Result, SYMMETRY_PATH, Session, Value, is_symmetry_of, json, preset_box_path,
+    symmetry_step,
 };
 
-// Keep the live brush within the maximum pass count already used by a ten-axis mandala.
+// The number of active paths is separate from the per-stroke placement budget.
 pub(crate) const MAX_RULERS: usize = 19;
 
-/// One whole-line reflection, identified by the same name as its row in Paths.
+/// One symmetry preset, identified by the same name as its row in Paths.
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct Ruler {
     pub name: String,
     pub preset: PresetSymmetry,
 }
 
-pub(super) fn straight(mode: SymmetryMode) -> bool {
-    matches!(mode, SymmetryMode::Vertical | SymmetryMode::Horizontal | SymmetryMode::Diagonal)
-}
-
 pub(super) fn saved(named: &NamedPath) -> Option<Ruler> {
-    let mode = SymmetryMode::from_id(named.symmetry.as_ref()?.preset.as_deref()?)?;
-    if !straight(mode) || matches!(named.name.as_str(), "work" | "layer") {
+    if matches!(named.name.as_str(), "work" | "layer") {
         return None;
     }
-    Some(Ruler { name: named.name.clone(), preset: preset_of_path(mode, &named.path)? })
+    Some(Ruler { name: named.name.clone(), preset: photocraft_doc::live_symmetry::preset(named)? })
 }
 
 /// Whether another ruler can join the current symmetry without replacing it.
 pub fn can_extend_rulers(st: &DocState) -> bool {
     match &st.symmetry {
-        Some(PaintingSymmetry::Preset(p, Some(_))) => straight(p.mode),
+        Some(PaintingSymmetry::Preset(_, Some(_))) => true,
         Some(PaintingSymmetry::Rulers(group)) => group.len() < MAX_RULERS,
         _ => false,
     }
@@ -48,8 +43,8 @@ pub(super) fn adding(p: &Value) -> Result<bool> {
 }
 
 pub(super) fn with_ruler(st: &DocState, ruler: Ruler) -> Result<PaintingSymmetry> {
-    if !straight(ruler.preset.mode) || !can_extend_rulers(st) {
-        return Err(EngineError::Other(format!("choose a saved Vertical, Horizontal or Diagonal symmetry first and use up to {MAX_RULERS} rulers")));
+    if !can_extend_rulers(st) {
+        return Err(EngineError::Other(format!("choose a saved symmetry ruler first and use up to {MAX_RULERS} rulers")));
     }
     let mut group = match &st.symmetry {
         Some(PaintingSymmetry::Preset(p, Some(name))) => vec![Ruler { name: name.clone(), preset: *p }],
@@ -67,13 +62,8 @@ pub(super) fn with_ruler(st: &DocState, ruler: Ruler) -> Result<PaintingSymmetry
 
 pub(super) fn add_saved(s: &mut Session, name: &str) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let ruler = st
-        .doc
-        .paths
-        .iter()
-        .find(|p| p.name == name)
-        .and_then(saved)
-        .ok_or_else(|| EngineError::Other("choose a saved Vertical, Horizontal or Diagonal symmetry path".into()))?;
+    let ruler = st.doc.paths.iter().find(|p| p.name == name).and_then(saved).ok_or_else(|| EngineError::Other("choose a saved symmetry ruler".into()))?;
+    let segments = ruler.preset.axes;
     let after = with_ruler(st, ruler)?;
     symmetry_step(s, SYMMETRY_PATH, st.symmetry.clone(), Some(after), |doc| {
         if let Some(sym) = doc.paths.iter_mut().find(|p| p.name == name).and_then(|p| p.symmetry.as_mut()) {
@@ -81,7 +71,7 @@ pub(super) fn add_saved(s: &mut Session, name: &str) -> Result<Value> {
         }
         Ok(())
     })?;
-    Ok(json!({"enabled":true, "source":name, "segments":1}))
+    Ok(json!({"enabled":true, "source":name, "segments":segments}))
 }
 
 /// A single remaining member behaves exactly like choosing that preset on its own.
@@ -112,17 +102,14 @@ pub fn box_path_for_ruler(s: &Session, name: &str) -> Option<Path> {
     preset_box_path(st, target(st.symmetry.as_ref()?, Some(name))?.preset()?)
 }
 
-// Coincident guides can still be moved separately. Count each line once, even when one guide
-// runs backwards or has a different centre along it. Live chunks must always use the same passes.
-pub(super) fn distinct(group: &[Ruler]) -> impl Iterator<Item = PresetSymmetry> + '_ {
-    let mut lines: Vec<([f64; 2], [f64; 2])> = Vec::new();
-    group.iter().filter_map(move |r| {
-        let [x, y] = r.preset.center;
-        let [dx, dy] = *r.preset.directions().first()?;
-        if lines.iter().any(|&([a, b], [u, v])| (dx * v - dy * u).abs() < 1e-12 && ((x - a) * v - (y - b) * u).abs() < 1e-7) {
-            return None;
+// Independent rulers can share some operations (e.g. a Dual and a vertical mirror).
+// Compare complete maps so a common first guide never discards a distinct rotation.
+pub(super) fn distinct(group: &[Ruler]) -> Vec<photocraft_geom::Affine> {
+    let mut maps = Vec::new();
+    for map in group.iter().flat_map(|r| r.preset.transforms()) {
+        if !maps.iter().any(|m| photocraft_geom::symmetry::same_transform(m, &map)) {
+            maps.push(map);
         }
-        lines.push(([x, y], [dx, dy]));
-        Some(r.preset)
-    })
+    }
+    maps
 }

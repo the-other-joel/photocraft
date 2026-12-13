@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod symmetry;
 pub mod warp;
 
 /// Resampling used by transforms (Photoshop's interpolation menu).

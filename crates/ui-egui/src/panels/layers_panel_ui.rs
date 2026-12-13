@@ -35,15 +35,28 @@ pub(crate) enum LayersMenuCommand {
     AddHorizontalRuler,
     #[command(label = "Diagonal")]
     AddDiagonalRuler,
+    #[command(label = "Dual Axis")]
+    AddDualRuler,
+    #[command(label = "Radial…")]
+    AddRadialRuler,
+    #[command(label = "Mandala…")]
+    AddMandalaRuler,
     #[command(label = "Enable Live Symmetry")]
     ToggleLiveSymmetry,
     #[command(label = "Symmetry Rulers…")]
     ManageLiveSymmetry,
 }
 
-pub(super) fn ruler_modes() -> [(LayersMenuCommand, &'static str, &'static str); 3] {
+pub(super) fn ruler_modes() -> [(LayersMenuCommand, &'static str, &'static str); 6] {
     use LayersMenuCommand::*;
-    [(AddVerticalRuler, "vertical", tl!("Vertical")), (AddHorizontalRuler, "horizontal", tl!("Horizontal")), (AddDiagonalRuler, "diagonal", tl!("Diagonal"))]
+    [
+        (AddVerticalRuler, "vertical", tl!("Vertical")),
+        (AddHorizontalRuler, "horizontal", tl!("Horizontal")),
+        (AddDualRuler, "dual", tl!("Dual Axis")),
+        (AddDiagonalRuler, "diagonal", tl!("Diagonal")),
+        (AddRadialRuler, "radial", tl!("Radial…")),
+        (AddMandalaRuler, "mandala", tl!("Mandala…")),
+    ]
 }
 
 fn can_add_ruler(app: &PhotocraftApp) -> bool {

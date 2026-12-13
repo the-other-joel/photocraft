@@ -735,8 +735,15 @@ impl CanvasTool for SelectionPass<'_> {
             if let (Some(path), Some(space), SelectPhase::Outline { .. }) = (&state.fill_curve, cx.space(), state.lasso.phase())
                 && path.points().len() >= 2
             {
-                let preview: Vec<_> = path.points().iter().map(|&[x, y]| space.view.to_screen(Point::new(x, y))).collect();
+                let mut preview: Vec<_> = path.points().iter().map(|&[x, y]| space.view.to_screen(Point::new(x, y))).collect();
                 cx.marching_ants(&preview, false);
+                self.scope.with_app(|app| {
+                    crate::canvas::symmetry_tips::fill_outlines(app, path.points(), |line| {
+                        preview.clear();
+                        preview.extend(line.iter().map(|pt| space.view.to_screen(*pt)));
+                        cx.marching_ants(&preview, false);
+                    });
+                });
                 return;
             }
         }

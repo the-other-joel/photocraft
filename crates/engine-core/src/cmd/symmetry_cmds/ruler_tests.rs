@@ -150,3 +150,83 @@ fn a_ruler_edited_into_a_loop_does_not_reappear_as_an_active_path() {
     assert!(st.symmetry.is_none());
     assert!(super::active_in(&st.doc).is_none());
 }
+
+#[test]
+fn a_saved_wheel_converts_in_place_and_keeps_its_parent_through_history_and_reopening() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":240,"height":160})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let root = s.execute("paint.setSymmetry", json!({"mode":"dual","owner":null,"history":true})).unwrap();
+    let wheel = s
+        .execute(
+            "paint.setSymmetry",
+            json!({
+                "mode":"radial","history":true,"add":true,"owner":id.0,"parent":"explicit","parentRuler":root["path"],
+                "axes":16,"center":[50,60],"rotation":23
+            }),
+        )
+        .unwrap();
+    let name = wheel["path"].as_str().unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let preview = super::preview_live_ruler(&before, name, &json!({"mode":"mandala","axes":7})).unwrap();
+    assert_eq!(before.paths[1].path.subpaths.len(), 16);
+    assert_eq!(preview.paths[1].path.subpaths.len(), 7);
+    let params = json!({"ruler":name,"mode":"mandala","axes":7});
+    s.execute("paint.configureRuler", params).unwrap();
+    assert_eq!(*s.active().unwrap().doc, preview);
+    assert!(s.undo());
+    assert_eq!(s.active().unwrap().doc, before);
+    assert!(s.redo());
+    let bytes = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &Default::default()).unwrap();
+    let st = DocState::new(photocraft_format::load_from_bytes(&bytes).unwrap(), None);
+    let p = &st.doc.paths[1];
+    let ruler = super::rulers::saved(p).unwrap();
+    assert_eq!(ruler.name, name);
+    assert_eq!(super::ruler_parent(&st.doc, name).as_deref(), root["path"].as_str());
+    assert!(super::hierarchy::settings(p).unwrap().owner.and_then(|id| st.doc.layer(id)).is_some());
+    assert_eq!(ruler.preset.mode, super::SymmetryMode::Mandala);
+    assert!((ruler.preset.center[0] - 50.).hypot(ruler.preset.center[1] - 60.) < 1e-7);
+    assert!((ruler.preset.rotation - 23.).abs() < 1e-7);
+    assert_eq!(super::ruler_positions(&st, name).unwrap(), 4 * 2 * 7);
+}
+
+#[test]
+fn editing_a_multi_axis_parent_moves_its_child_once_and_invalid_changes_are_atomic() {
+    let (mut s, root, child) = pair();
+    s.execute("paint.configureRuler", json!({"ruler":child,"mode":"dual","parent":"explicit","parentRuler":root})).unwrap();
+    // The child at (50,35) is offset (10,-5) from the original parent at (40,40).
+    s.execute("paint.configureRuler", json!({"ruler":root,"mode":"radial","axes":4,"center":[30,20],"rotation":90})).unwrap();
+    let child_center = |s: &Session| super::rulers::saved(&s.active().unwrap().doc.paths[1]).unwrap().preset.center;
+    let [x, y] = child_center(&s);
+    assert!((x - 35.).hypot(y - 30.) < 1e-7);
+    s.execute("paint.configureRuler", json!({"ruler":root,"axes":7})).unwrap();
+    assert_eq!(child_center(&s), [x, y], "changing just the number of spokes must leave the child in place");
+    s.execute("paint.configureRuler", json!({"ruler":root,"locked":true})).unwrap();
+    let st = s.active().unwrap();
+    let before = (st.doc.clone(), st.history.past_len());
+    for params in [
+        json!({"ruler":root,"axes":8}),
+        json!({"ruler":child,"mode":"mandala","axes":2}),
+        json!({"ruler":child,"mode":"radial","axes":33,"rename":"New"}),
+        json!({"ruler":child,"center":[5,4,3]}),
+        json!({"ruler":child,"rotation":"clockwise"}),
+        json!({"ruler":child,"axes":8}),
+    ] {
+        assert!(s.execute("paint.configureRuler", params).is_err());
+        let st = s.active().unwrap();
+        assert_eq!((st.doc.clone(), st.history.past_len()), before);
+    }
+}
+
+#[test]
+fn adding_a_dual_ruler_to_its_first_axis_keeps_both_other_copies() {
+    let (mut s, _, second) = pair();
+    s.execute("paint.symmetryDisable", json!({"name":second})).unwrap();
+    let dual = s.execute("paint.setSymmetry", json!({"history":true,"add":true,"mode":"dual","center":[40,40],"owner":null})).unwrap();
+    let expected = [[50., 20.], [30., 60.], [50., 60.]];
+    mirrors(s.active().unwrap(), &expected);
+    s.execute("paint.symmetryDisable", json!({"name":dual["path"]})).unwrap();
+    mirrors(s.active().unwrap(), &expected[..1]);
+    s.execute("paint.symmetryFromPath", json!({"name":dual["path"],"add":true})).unwrap();
+    mirrors(s.active().unwrap(), &expected);
+}

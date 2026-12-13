@@ -1,10 +1,48 @@
 # Symmetry rulers
 
-**2026-12-11 · PhotoCraft fork**
+**2026-12-12 · PhotoCraft fork**
 
 For brush strokes, see [Painting with nested rulers](brush-parity.md#painting-with-nested-rulers)
 or [Painting with several independent rulers](brush-parity.md#painting-with-several-rulers).
 For artwork that follows a ruler as you move it, use live symmetry.
+
+## Choose a ruler
+
+In **Layers**, right-click the layer or folder that should own the ruler,
+then choose **Add Ruler**. The arrow beside the add button in **Window >
+Symmetry Rulers** offers the same choices. Set the segment count if prompted,
+place the center, then press Enter. Each ruler occupies one row in the tree.
+
+| Type | Result from a mark away from the guides | Segments |
+| --- | --- | --- |
+| Vertical, Horizontal, Diagonal | A mark and its reflection across one line | Fixed |
+| Dual Axis | One mark in each quadrant around a shared center | Fixed |
+| Radial | Repeats the mark around a center, turning it the same way each time | 2–32 |
+| Mandala | Repeats a mirrored pair around a center | 3–32 |
+
+Select the ruler in **Symmetry Rulers** to edit **Type**, **Segments**,
+**Center X**, **Center Y** and **Rotation**. The butterfly menu on the paint
+toolbar starts Radial at 5 and Mandala at 3. Its initial dialogs offer up to
+12 and 10 respectively. Use the panel or **Layers > Add Ruler** for larger counts.
+Changing a ruler affects future strokes on raster layers. A live folder or
+Smart Object also updates the artwork it already contains.
+
+### Draw a pair of wheels
+
+1. Place a **Vertical** ruler in the middle of a folder.
+2. Add a paint layer inside the folder. Give the layer a **Radial** ruler
+   with six segments and position its center to the left of the folder guide.
+   Leave **Parent** set to **Automatic**.
+3. Paint a blade to one side of the wheel center. The layer produces six
+   blades and the folder reflects all six to the other side. You can start
+   from either wheel. One Undo removes the stroke on both sides.
+4. Try **Fill on release** with the Lasso tool. Press **C** to cut out a
+   shape from both wheels, then press **C** again to return to your color.
+
+For a single wheel with symmetrical spokes, reverse the order. Make the
+folder radial and position a straight child mirror along one spoke. Draw
+half a spoke to repeat the completed pair around the wheel. A coincident
+transformation contributes only once.
 
 ## Live symmetry on folders and Smart Objects
 
@@ -13,7 +51,7 @@ while keeping a single editable source. Save as `.pcraft` to keep this setup.
 
 1. In **Layers**, right-click a folder or Smart Object and choose **Add Ruler >
    Vertical**. Position the line and press Enter. Skip this step if you already
-   have an active straight ruler.
+   have an active ruler.
 2. Right-click the same row and choose **Live Symmetry > Enable Live Symmetry**.
    Hover over the butterfly at the right of the row to see the reflection count.
 3. Click the butterfly to open **Symmetry Rulers**. You can also open it from
@@ -30,10 +68,15 @@ and artboards have no live symmetry controls.
 
 | Control | Effect |
 | --- | --- |
-| **Ruler** | **Automatic** looks for an active straight ruler on the selected row, then in enclosing folders, then on the document. Choose a saved ruler by name to keep using that particular line. |
-| **Inherit parent rulers** | Follows the chosen ruler up the hierarchy. Turn this off to use just that line. With inheritance off, **Automatic** looks only on this row. |
-| **Source region** | **Entire source** mirrors all the artwork. Choose one side to show only that side and its reflection. The labels change with the direction of the ruler. Switch back to **Entire source** to reveal the hidden artwork. |
+| **Ruler** | **Automatic** looks for an active ruler on the selected row, then in enclosing folders, then on the document. Choose a saved ruler by name to keep using that particular ruler. |
+| **Inherit parent rulers** | Follows the chosen ruler up the hierarchy. Turn this off to use just that ruler. With inheritance off, **Automatic** looks only on this row. |
+| **Source region** | **Entire source** repeats all the artwork. Choose one side of a straight mirror, a quadrant of Dual Axis, or a sector of Radial or Mandala to repeat just that part. The hidden artwork remains editable. |
 | **Select reflections** | Lets the Move tool pick the source through a reflection. Turn it off to keep reflections visible while picking through them. |
+
+Quadrants and sectors start at the upward ray on an unrotated ruler and run
+clockwise. With six segments, a Radial source sector spans 60° and a Mandala
+source sector spans 30°. Rotating the ruler turns that source region too.
+Changing type or count resets an incompatible region to **Entire source**.
 
 For four matching details on a 1,000 px canvas, put a live ruler at x = 500
 on a folder. Put a Smart Object inside it with its own live ruler at x = 300.
@@ -109,7 +152,7 @@ fewer active axes if painting becomes slow. Dragging a ruler previews its
 reflections. During a normal Free Transform of the artwork, the preview can
 show just the source until you commit or cancel.
 
-Up to 19 rulers can be active. Live symmetry allows 20 placements including
+Up to 19 rulers can be active. Live symmetry allows 64 placements including
 the source, counting nested levels together. Two levels with four placements
 each use 16. If the panel reports a limit, shorten the branch or turn off
 **Inherit parent rulers** on a level.
@@ -120,6 +163,9 @@ The symmetry commands use the active row by default. Pass a layer ID in
 | Command | Example parameters | Result |
 | --- | --- | --- |
 | `layer.liveSymmetry` | `{"enabled":true,"ruler":null,"inherit":true,"region":"entire","selectable":true}` | Enables automatic selection. A saved path name pins a ruler. Regions `left` and `right` follow the direction of the line. |
+| `paint.setSymmetry` | `{"mode":"radial","axes":6,"history":true,"owner":42,"add":true}` | Adds a six-segment ruler to layer 42 alongside the active rulers. Omit `add` for the first ruler. Pass `owner:null` for a document ruler. |
+| `paint.configureRuler` | `{"ruler":"Wheel","mode":"mandala","axes":8,"center":[300,200],"rotation":15}` | Changes an existing ruler in place. Omitted fields keep their current values when compatible. |
+| `layer.liveSymmetry` | `{"enabled":true,"region":{"sector":1}}` | Repeats the first quadrant or sector of the active multi-axis ruler. |
 | `layer.liveSymmetry` | `{}` | Reads settings, `waitingForRuler` and current `placements`. Instance 0 is the source. Reflections start at 1. |
 | `layer.pickAt` | `{"x":850,"y":120,"select":false}` | Reports the layer and, on a selectable reflection, its `instance`. |
 | `layer.transformReflection` | `{"instance":1,"matrix":[1,0,0,1,10,0]}` | Moves the first reflection 10 px right in document space by transforming its source. |
@@ -186,7 +232,7 @@ at x = 300. The right guide is the reflection of the child across the folder axi
   suspension of the parent, local ruler or all symmetry.
 - Dock Symmetry Rulers beside Layers. Bring it into view from the Window menu
   and make creation available directly from Layers, even on a blank document.
-  Straight rulers default to the selected layer or folder. Offer an explicit
+  All six ruler types default to the selected layer or folder. Offer an explicit
   document-wide target and preserve ownership when opening older drawings.
   See [Painting with nested rulers](brush-parity.md#painting-with-nested-rulers).
 
@@ -196,7 +242,7 @@ at x = 300. The right guide is the reflection of the child across the folder axi
 | --- | --- |
 | Vector symmetry | Create independent editable paths by default. Offer live linked reflections per vector layer, off by default. Edits from any copy update the linked set. Preserve editable paths when unlinking or removing a ruler. |
 | Illustration tools | Consider pressure-sensitive freehand vector strokes, width and curve edits, and erasing up to intersections after the ruler workflow is in place. |
-| Other ruler types | Explore radial, rotational and curved symmetry after straight mirrors. |
+| Other ruler types | Explore curved rulers as a separate extension. |
 
 ## Deferred ideas
 

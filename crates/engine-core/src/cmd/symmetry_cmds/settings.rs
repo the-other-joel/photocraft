@@ -1,9 +1,9 @@
 //! Undoable saved ruler settings and temporary per-document branch choices.
 use super::{
-    CommandSpec, Document, EngineError, LayerId, Result, RulerBranch, RulerParent, RulerSuspend, Session, SymmetryMode, Value, active_in, hierarchy::settings,
-    json, ruler_parent, rulers,
+    CommandSpec, Document, EngineError, LayerId, PresetSymmetry, Result, RulerBranch, RulerParent, RulerSuspend, Session, SymmetryMode, Value, active_in,
+    before_ruler_edit, carry_ruler_children, hierarchy::settings, json, preset_path, ruler_parent, rulers,
 };
-use photocraft_doc::{RulerScope, RulerSettings};
+use photocraft_doc::{RulerScope, RulerSettings, live_symmetry};
 use std::collections::HashSet;
 
 pub(super) fn configure_spec() -> CommandSpec {
@@ -12,7 +12,7 @@ pub(super) fn configure_spec() -> CommandSpec {
         label: "Edit Symmetry Ruler",
         menu: &[],
         shortcut: None,
-        params: r#"{"ruler":name,"owner":layerId|null?,"scope":"layer|folder|document"?,"parent":"auto|independent|explicit|ignoreInherited"?,"parentRuler":name?,"locked":bool?,"visible":bool?,"followPosition":bool?,"followRotation":bool?,"active":bool?,"rename":name?} Update a saved straight ruler in one undo step."#,
+        params: r#"{"ruler":name,"mode":"vertical|horizontal|dual|diagonal|radial|mandala"?,"center":[x,y]?,"rotation":degrees?,"axes":segments?,"owner":layerId|null?,"scope":"layer|folder|document"?,"parent":"auto|independent|explicit|ignoreInherited"?,"parentRuler":name?,"locked":bool?,"visible":bool?,"followPosition":bool?,"followRotation":bool?,"active":bool?,"rename":name?} Update a saved ruler in one undo step. Preserve its center, rotation and valid segment count unless specified. Use axes 2..=32 for radial or 3..=32 for mandala."#,
         enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
         run: configure,
         journal: true,
@@ -57,7 +57,7 @@ fn options(s: &mut Session, p: &Value) -> Result<Value> {
             Some("manual") => {
                 let target = name(p, "ruler")?;
                 if !st.doc.paths.iter().any(|path| path.name == target && rulers::saved(path).is_some()) {
-                    return Err(bad("Select a saved straight ruler"));
+                    return Err(bad("Select a saved ruler"));
                 }
                 RulerBranch::Manual(target.to_owned())
             }
@@ -93,12 +93,9 @@ pub(super) fn has_settings(p: &Value) -> bool {
     ["owner", "scope", "parent", "parentRuler", "visible", "locked", "followPosition", "followRotation"].iter().any(|k| p.get(k).is_some())
 }
 
-pub(super) fn creation(doc: &Document, mode: SymmetryMode, p: &Value) -> Result<Option<RulerSettings>> {
+pub(super) fn creation(doc: &Document, p: &Value) -> Result<Option<RulerSettings>> {
     if !has_settings(p) {
         return Ok(None);
-    }
-    if !rulers::straight(mode) {
-        return Err(bad("A ruler must be a straight mirror"));
     }
     parse(doc, p, RulerSettings::default()).map(Some)
 }
@@ -135,7 +132,7 @@ fn parse(doc: &Document, p: &Value, mut r: RulerSettings) -> Result<RulerSetting
             Some("explicit") => {
                 let parent = name(p, "parentRuler")?;
                 if !doc.paths.iter().any(|path| path.name == parent && rulers::saved(path).is_some()) {
-                    return Err(bad("Choose an existing straight parent ruler"));
+                    return Err(bad("Choose an existing parent ruler"));
                 }
                 RulerParent::Explicit(parent.to_owned())
             }
@@ -181,7 +178,7 @@ pub(crate) fn update_links(doc: &mut Document, from: &str, to: Option<&str>) {
                 }
                 if let Some(binding) = &mut l.live_symmetry {
                     binding.excluded.retain_mut(|key| {
-                        for entry in key.iter_mut().filter(|s| s.as_str() == from) {
+                        for entry in key.iter_mut().map(|step| step.name_mut()).filter(|s| s.as_str() == from) {
                             let Some(new) = to else { return false };
                             *entry = new.to_owned();
                         }
@@ -202,11 +199,68 @@ pub(crate) fn update_links(doc: &mut Document, from: &str, to: Option<&str>) {
     }
 }
 
+pub(super) fn has_geometry(p: &Value) -> bool {
+    ["mode", "axes", "center", "rotation"].iter().any(|k| p.get(k).is_some())
+}
+
+fn geometry(before: PresetSymmetry, p: &Value) -> Result<PresetSymmetry> {
+    let mode = match p.get("mode") {
+        Some(v) => v.as_str().and_then(SymmetryMode::from_id).ok_or_else(|| bad("Choose a valid ruler type"))?,
+        None => before.mode,
+    };
+    let center = match p.get("center") {
+        Some(v) => <[f64; 2] as serde::Deserialize>::deserialize(v).map_err(|_| bad("Specify the ruler center as [x, y]"))?,
+        None => before.center,
+    };
+    let rotation = match p.get("rotation") {
+        Some(v) => v.as_f64().ok_or_else(|| bad("Specify a rotation in degrees"))?,
+        None => before.rotation,
+    };
+    let preset = PresetSymmetry::new(mode, center, rotation).ok_or_else(|| bad("The ruler would leave the coordinate limits"))?;
+    match p.get("axes") {
+        Some(_) if !preset.has_axes() => Err(bad("Only Radial and Mandala rulers have an adjustable segment count")),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .and_then(|n| preset.with_ruler_axes(n))
+            .ok_or_else(|| bad("Choose 2 to 32 Radial segments or 3 to 32 Mandala segments")),
+        None if before.has_axes() && preset.has_axes() => Ok(preset.with_ruler_axes(before.axes).unwrap_or(preset)),
+        None => Ok(preset),
+    }
+}
+
+/// Both the live preview and the command update the path in place. Only a change
+/// in position or orientation should move children when a ruler changes type.
+pub(super) fn edit_geometry(doc: &mut Document, index: usize, p: &Value) -> Result<()> {
+    let name = &doc.paths[index].name;
+    let before = before_ruler_edit(doc, name)?.ok_or_else(|| bad("Choose a saved ruler"))?;
+    let old = before.preset;
+    let new = geometry(old, p)?;
+    if old == new {
+        return Ok(());
+    }
+    let changed_axes = old.mode != new.mode || old.axes != new.axes;
+    let named = &mut doc.paths[index];
+    if changed_axes {
+        named.path = preset_path(&new, [doc.size.width, doc.size.height]).ok_or_else(|| bad("The ruler misses the canvas"))?;
+        named.symmetry.as_mut().ok_or_else(|| bad("Missing ruler"))?.preset = Some(new.mode.id().to_owned());
+    } else {
+        named.path = named.path.transform(&super::ruler_pose(old, new, 1.0));
+    }
+    named.psd_raw = None;
+    if old.center != new.center || old.rotation != new.rotation {
+        carry_ruler_children(doc, Some(before))?;
+    }
+    if changed_axes {
+        live_symmetry::reset_invalid_regions(doc);
+    }
+    Ok(())
+}
+
 fn configure(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let target = name(p, "ruler")?;
-    let index =
-        st.doc.paths.iter().position(|path| path.name == target && rulers::saved(path).is_some()).ok_or_else(|| bad("Choose a saved straight ruler"))?;
+    let index = st.doc.paths.iter().position(|path| path.name == target && rulers::saved(path).is_some()).ok_or_else(|| bad("Choose a saved ruler"))?;
     let path = &st.doc.paths[index];
     let rename = if p.get("rename").is_some() { name(p, "rename")?.trim() } else { target };
     if rename != target
@@ -222,6 +276,9 @@ fn configure(s: &mut Session, p: &Value) -> Result<Value> {
     let before = st.symmetry.clone();
     let from = st.history.row_id(st.history.past_len());
     let after = s.edit("Edit Symmetry Ruler", |doc, _| {
+        if has_geometry(p) {
+            edit_geometry(doc, index, p)?;
+        }
         let named = &mut doc.paths[index];
         let sym = named.symmetry.as_mut().ok_or_else(|| bad("Missing ruler"))?;
         sym.ruler = rule.clone();
@@ -239,7 +296,7 @@ fn configure(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("Too many active rulers"));
         }
         if active && enabled.any(|p| rulers::saved(p).is_none()) {
-            return Err(bad("Disable the other symmetry before enabling a straight ruler"));
+            return Err(bad("Disable the other symmetry before enabling a ruler"));
         }
         Ok(active_in(doc))
     })?;
@@ -250,5 +307,6 @@ fn configure(s: &mut Session, p: &Value) -> Result<Value> {
     }
     st.symmetry = after.clone();
     super::remember_step(st, from, before, after);
-    Ok(json!({"ruler":rename,"active":active,"settings":rule,"parent":ruler_parent(&st.doc,rename)}))
+    let geometry = live_symmetry::preset(&st.doc.paths[index]);
+    Ok(json!({"ruler":rename,"active":active,"settings":rule,"parent":ruler_parent(&st.doc,rename),"geometry":geometry}))
 }

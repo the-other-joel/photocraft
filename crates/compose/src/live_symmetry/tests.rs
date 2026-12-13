@@ -118,3 +118,55 @@ fn child_reflection_on_parent_axis_keeps_its_original_coverage() {
     assert_eq!(all.get(10, 2), all.get(2, 2));
     assert_eq!(all.get(18, 2), all.get(2, 2));
 }
+
+#[test]
+fn a_source_sector_covers_the_center_and_each_seam_once_even_if_the_tile_corners_miss_it() {
+    use photocraft_geom::symmetry::{PresetSymmetry, SymmetryMode};
+    for (mode, axes) in [(SymmetryMode::Dual, 2), (SymmetryMode::Radial, 2), (SymmetryMode::Radial, 8), (SymmetryMode::Mandala, 4)] {
+        let mut doc = Document::new("sector", Size::new(33, 33), ColorMode::Rgb, SampleType::U8);
+        let mut ruler = axis("component", 16.5);
+        let p = PresetSymmetry::new(mode, [16.5; 2], 0.).unwrap().with_ruler_axes(axes).unwrap();
+        ruler.path = Path::new(p.segments([33.; 2]).into_iter().map(|[a, b]| Subpath::polyline(&[(a[0], a[1]), (b[0], b[1])])).collect());
+        ruler.symmetry.as_mut().unwrap().preset = Some(mode.id().to_owned());
+        doc.paths.push(ruler);
+        let mut cache = Surface::new(doc.pixel_format());
+        cache.fill_rect(doc.bounds(), &[1., 0., 0., 0.5]);
+        // Blue is on the discarded side. A failed clip would show a blue quadrant.
+        cache.fill_rect(Rect::new(0, 0, 16, 33), &[0., 0., 1., 1.]);
+        let mut layer = smart(cache);
+        layer.live_symmetry = Some(LiveSymmetry { region: LiveRegion::Sector(1), ..Default::default() });
+        doc.layers.push(layer);
+        let all = render(&doc, doc.bounds());
+        let tiled = render_tiled(&doc, doc.bounds(), 7);
+        for y in 6..27 {
+            for x in 6..27 {
+                let c = all.get(x, y);
+                assert!(c[0] > 0.9 && c[2] < 0.1 && (c[3] - 0.5).abs() < 0.01, "{mode:?} {axes} at ({x}, {y}): {c:?}");
+                assert_eq!(c, tiled.get(x, y), "{mode:?} {axes} at ({x}, {y})");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_narrow_sector_at_a_subpixel_origin_keeps_the_hub_filled() {
+    use photocraft_geom::symmetry::{PresetSymmetry, SymmetryMode};
+    let mut doc = Document::new("hub", Size::new(20, 20), ColorMode::Rgb, SampleType::U8);
+    let mut ruler = axis("hub", 10.);
+    let p = PresetSymmetry::new(SymmetryMode::Mandala, [10.; 2], 0.).unwrap().with_ruler_axes(32).unwrap();
+    ruler.path = Path::new(p.segments([20.; 2]).into_iter().map(|[a, b]| Subpath::polyline(&[(a[0], a[1]), (b[0], b[1])])).collect());
+    ruler.symmetry.as_mut().unwrap().preset = Some("mandala".into());
+    doc.paths.push(ruler);
+    let mut cache = Surface::new(doc.pixel_format());
+    cache.fill_rect(doc.bounds(), &[1., 0., 0., 0.5]);
+    let mut layer = smart(cache);
+    layer.live_symmetry = Some(LiveSymmetry { region: LiveRegion::Sector(1), ..Default::default() });
+    doc.layers.push(layer);
+    let center = Rect::new(6, 6, 14, 14);
+    let all = render(&doc, center);
+    for y in center.y0..center.y1 {
+        for x in center.x0..center.x1 {
+            assert!((all.get(x, y)[3] - 0.5).abs() < 0.01, "hole or overlap at ({x}, {y})");
+        }
+    }
+}

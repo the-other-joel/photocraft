@@ -1,8 +1,11 @@
-//! Resolve attachment and reflection once at pen-down. Each additional axis doubles
+//! Resolve attachment and reflection once at pen-down. Each additional ruler can multiply
 //! a branch, so bound the work before allocating live stroke renderers.
-use super::{DocState, Document, EngineError, LayerId, NamedPath, PaintingSymmetry, PresetSymmetry, Result, StrokePoint, rulers};
+use super::{DocState, Document, EngineError, LayerId, NamedPath, PaintingSymmetry, PresetSymmetry, Result, StrokePoint, SymmetryMode};
 use photocraft_doc::{Affine, RulerParent, RulerScope, RulerSettings};
-use photocraft_geom::Point;
+use photocraft_geom::{
+    Point,
+    symmetry::{MAX_PLACEMENTS, SymmetryPoint, same_transform},
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, craft_ui_macros::PlainData)]
 pub enum RulerBranch {
@@ -51,18 +54,7 @@ impl StrokeSymmetry {
     pub fn reflected_passes(&self, points: &[StrokePoint]) -> Vec<Vec<StrokePoint>> {
         match self {
             Self::Plain(sym) => sym.reflected_passes(points),
-            Self::Mirrors(maps) => maps
-                .iter()
-                .map(|map| {
-                    points
-                        .iter()
-                        .map(|p| {
-                            let q = map.apply(Point::new(p.x, p.y));
-                            StrokePoint { x: q.x, y: q.y, ..*p }
-                        })
-                        .collect()
-                })
-                .collect(),
+            Self::Mirrors(maps) => maps.iter().map(|map| points.iter().map(|p| p.mapped(map)).collect()).collect(),
         }
     }
 }
@@ -100,9 +92,6 @@ struct Axis {
 fn axes(st: &DocState, layer: Option<LayerId>) -> Vec<Axis> {
     let mut axes = Vec::new();
     let mut add = |name: &str, preset: PresetSymmetry| {
-        if !rulers::straight(preset.mode) {
-            return;
-        }
         let Some(path) = st.doc.paths.iter().find(|p| p.name == name) else { return };
         let Some(depth) = depth(&st.doc, path, layer) else { return };
         axes.push(Axis {
@@ -130,20 +119,12 @@ fn axes(st: &DocState, layer: Option<LayerId>) -> Vec<Axis> {
 }
 
 fn too_many() -> EngineError {
-    EngineError::Other(format!("Symmetry exceeds {} reflections. Select a single branch or disable some rulers.", rulers::MAX_RULERS))
-}
-
-fn reflection(preset: PresetSymmetry) -> Affine {
-    let [x, y] = preset.center;
-    let [dx, dy] = preset.directions()[0];
-    let a = dx * dx - dy * dy;
-    let b = 2. * dx * dy;
-    Affine { m: [a, b, b, -a, x - a * x - b * y, y - b * x + a * y] }
+    EngineError::Other(format!("Symmetry exceeds {MAX_PLACEMENTS} positions. Reduce the segment count or choose a shorter branch."))
 }
 
 fn add_distinct(maps: &mut Vec<Affine>, map: Affine) -> Result<()> {
-    if !maps.iter().any(|m| m.m.iter().zip(map.m).enumerate().all(|(i, (a, b))| (a - b).abs() < if i < 4 { 1e-12 } else { 1e-7 })) {
-        if maps.len() > rulers::MAX_RULERS {
+    if !maps.iter().any(|other| same_transform(other, &map)) {
+        if maps.len() >= MAX_PLACEMENTS {
             return Err(too_many());
         }
         maps.push(map);
@@ -152,9 +133,14 @@ fn add_distinct(maps: &mut Vec<Affine>, map: Affine) -> Result<()> {
 }
 
 fn expand(maps: &mut Vec<Affine>, preset: PresetSymmetry) -> Result<()> {
-    let mirror = reflection(preset);
-    for i in 0..maps.len() {
-        add_distinct(maps, maps[i].mul(&mirror))?;
+    // Each operation acts on the original input set only. A second pass
+    // through new entries would recursively duplicate the same rotations.
+    let base = maps.len();
+    let local = preset.transforms();
+    for i in 0..base {
+        for op in &local {
+            add_distinct(maps, maps[i].mul(op))?;
+        }
     }
     Ok(())
 }
@@ -176,6 +162,17 @@ fn placements<'a>(axes: &'a [Axis], leaf: &'a Axis) -> Result<(&'a Axis, Vec<Aff
         expand(&mut maps, parent.preset)?;
     }
     Ok((node, maps))
+}
+
+/// Distinct positions for this branch, including its source. Use the ruler's
+/// own target so the count is meaningful when editing a different layer.
+pub fn ruler_positions(st: &DocState, name: &str) -> Result<usize> {
+    let path = st.doc.paths.iter().find(|p| p.name == name).ok_or_else(|| EngineError::Other("Unknown ruler".into()))?;
+    let axes = axes(st, settings(path).and_then(|r| r.owner));
+    let Some(leaf) = axes.iter().find(|axis| axis.name == name) else { return Ok(0) };
+    let (_, mut maps) = placements(&axes, leaf)?;
+    expand(&mut maps, leaf.preset)?;
+    Ok(maps.len())
 }
 
 pub fn ruler_guides(st: &DocState, layer: Option<LayerId>) -> Vec<RulerGuide> {
@@ -216,15 +213,27 @@ struct Branch<'a> {
 impl<'a> Branch<'a> {
     fn at(axes: &'a [Axis], leaf: &'a Axis, point: Point) -> Result<Self> {
         let (root, placements) = placements(axes, leaf)?;
-        let [dx, dy] = leaf.preset.directions()[0];
+        let directions = leaf.preset.directions();
         let [cx, cy] = leaf.preset.center;
         let mut distance = f64::INFINITY;
         let mut to_local = Affine::IDENTITY;
+        // For a repeated multi-axis ruler, choose the nearest center first.
+        // Otherwise a distant spoke crossing the local wheel can steal a stroke.
+        let mut radius = f64::INFINITY;
         for placement in &placements {
             if let Some(inverse) = placement.inverse() {
                 let p = inverse.apply(point);
-                let d = ((p.x - cx) * dy - (p.y - cy) * dx).abs();
-                if d < distance {
+                let (x, y) = (p.x - cx, p.y - cy);
+                let r = if directions.len() > 1 { x.hypot(y) } else { 0. };
+                if r > radius + 1e-7 {
+                    continue;
+                }
+                let d = directions
+                    .iter()
+                    .map(|[dx, dy]| if leaf.preset.mode == SymmetryMode::Radial && x * dx + y * dy < 0. { r } else { (x * dy - y * dx).abs() })
+                    .fold(f64::INFINITY, f64::min);
+                if r < radius - 1e-7 || d < distance {
+                    radius = r;
                     distance = d;
                     to_local = inverse;
                 }
@@ -238,7 +247,9 @@ impl<'a> Branch<'a> {
         // before mirroring. In particular the right-hand child is a valid input.
         if suspend == RulerSuspend::Parents {
             if let Some(to_world) = self.to_local.inverse() {
-                add_distinct(maps, to_world.mul(&reflection(self.leaf.preset)).mul(&self.to_local))?;
+                for op in self.leaf.preset.transforms() {
+                    add_distinct(maps, to_world.mul(&op).mul(&self.to_local))?;
+                }
             }
         } else {
             if suspend != RulerSuspend::Local {
@@ -260,14 +271,16 @@ pub fn resolve_stroke(st: &DocState, layer: Option<LayerId>, point: [f64; 2]) ->
     if options.suspend == RulerSuspend::All {
         return Ok(None);
     }
-    if sym.bound_path().is_none() || !sym.preset().is_some_and(|p| rulers::straight(p.mode)) {
+    if sym.bound_path().is_none() {
         return Ok(Some(StrokeSymmetry::Plain(sym.clone())));
     }
     let mut axes = axes(st, layer);
     // A live ancestor mirrors the complete composite. Do not burn those same
     // reflections into the ink or the owner's final mask a second time.
+    let mut live_positions = 1;
     if let Some(id) = layer {
-        photocraft_doc::live_symmetry::walk_live(&st.doc, id, |_, chain, _| {
+        photocraft_doc::live_symmetry::walk_live(&st.doc, id, |_, chain, copies| {
+            live_positions *= copies.len().max(1);
             axes.retain(|axis| !chain.iter().any(|p| p.name == axis.name));
         })
         .map_err(EngineError::Other)?;
@@ -297,6 +310,9 @@ pub fn resolve_stroke(st: &DocState, layer: Option<LayerId>, point: [f64; 2]) ->
     let mut maps = vec![Affine::IDENTITY];
     for branch in branches {
         branch.append(options.suspend, &mut maps)?;
+    }
+    if maps.len() * live_positions > MAX_PLACEMENTS {
+        return Err(too_many());
     }
     maps.remove(0);
     Ok((!maps.is_empty()).then_some(StrokeSymmetry::Mirrors(maps)))

@@ -1,9 +1,9 @@
 //! A layer transform carries every attached axis once, including hidden and disabled
 //! axes. Ruler parentage only comes into play when drawing or editing a ruler itself.
 use super::{Affine, Document, Homography, LayerId, Result, Session, moves_whole};
-use crate::symmetry_cmds::{active_in, preset_of_path, remember_step};
-use photocraft_doc::{NamedPath, Path, layer_tree::LayerTree};
-use photocraft_paint::symmetry::{PresetSymmetry, SymmetryMode};
+use crate::symmetry_cmds::{PaintingSymmetry, active_in, local_ruler_map, preset_of_path, remember_step, ruler_pose};
+use photocraft_doc::{NamedPath, Path, layer_tree::LayerTree, live_symmetry};
+use photocraft_paint::symmetry::PresetSymmetry;
 use std::collections::HashMap;
 
 fn owner(named: &NamedPath) -> Option<LayerId> {
@@ -19,18 +19,33 @@ fn carried_by<T>(layers: &LayerTree, named: &NamedPath, target: impl FnMut(Layer
 }
 
 fn mapped(named: &NamedPath, h: &Homography) -> Result<(Path, Option<PresetSymmetry>)> {
-    let path = crate::vector_cmds::map_path(&named.path, Some(h), None)?;
-    let preset = |p: &Path| {
-        let mode = SymmetryMode::from_id(named.symmetry.as_ref()?.preset.as_deref()?)?;
-        preset_of_path(mode, p)
-    };
-    let after = preset(&path);
     // A disabled path can already be degenerate. Never lose a previously valid
-    // axis by taking its centre outside the coordinates supported by the brush.
-    if after.is_none() && preset(&named.path).is_some() {
-        return Err(crate::EngineError::Other(format!("the transform would move ruler \"{}\" outside the supported range", named.name)));
-    }
-    Ok((path, after))
+    // axis by taking its center outside the coordinates supported by the brush.
+    let Some(old) = live_symmetry::preset(named) else {
+        return Ok((crate::vector_cmds::map_path(&named.path, Some(h), None)?, None));
+    };
+    let invalid = || crate::EngineError::Other(format!("the transform would collapse ruler \"{}\" or move it outside the supported range", named.name));
+    let regular;
+    let map = if old.axes > 1 {
+        // Take the turn at the actual center even for perspective edits. A circle
+        // stays a circle, using a uniform scale with the same local area change.
+        let local = local_ruler_map(h, old.center).ok_or_else(invalid)?;
+        let new = PaintingSymmetry::Preset(old, None).transform(&local).and_then(|s| s.preset()).ok_or_else(invalid)?;
+        let scale = local.determinant().abs().sqrt();
+        regular = crate::smart_cmds::affine_homography(&ruler_pose(old, new, scale));
+        &regular
+    } else {
+        h
+    };
+    let path = crate::vector_cmds::map_path(&named.path, Some(map), None)?;
+    let after = preset_of_path(old.mode, &path).ok_or_else(invalid)?;
+    Ok((path, Some(after)))
+}
+
+/// A reflected owner reverses which side of a directed line contains its
+/// source pixels, and the order of the sectors around a wheel.
+pub(crate) fn reversed(named: &NamedPath, h: &Homography) -> bool {
+    live_symmetry::preset(named).and_then(|p| local_ruler_map(h, p.center)).is_some_and(|a| a.determinant() < 0.0)
 }
 
 pub(crate) fn replace(named: &mut NamedPath, h: &Homography) -> Result<()> {
@@ -49,11 +64,16 @@ pub(crate) fn transform(doc: &mut Document, ids: &[LayerId], h: &Homography) -> 
         return Ok(());
     }
     let roots: std::collections::HashSet<_> = ids.iter().copied().filter(|&id| whole(doc, id)).collect();
+    let mut flips = Vec::new();
     for named in &mut doc.paths {
         if carried_by(&doc.layers, named, |id| roots.contains(&id).then_some(())).is_some() {
+            if reversed(named, h) {
+                flips.push(named.name.clone());
+            }
             replace(named, h)?;
         }
     }
+    live_symmetry::flip_regions(doc, &flips);
     Ok(())
 }
 
@@ -186,5 +206,47 @@ mod tests {
         assert!((axis(&s)[0] - initial[0] + 10.).abs() < 1e-7);
         assert!(s.undo());
         assert_eq!(axis(&s), initial);
+    }
+
+    #[test]
+    fn stretching_the_owner_keeps_a_regular_ruler_in_preview_and_on_the_saved_path() {
+        for mode in ["dual", "radial", "mandala"] {
+            let (mut s, group, _) = drawing();
+            let name = s.active().unwrap().doc.paths[1].name.clone();
+            s.execute("paint.configureRuler", json!({"ruler":name, "mode":mode, "rotation":33})).unwrap();
+            let a = Affine { m: [1.5, 0.0, 0.2, 0.5, 0., 10.] };
+            let before = s.active().unwrap().doc.clone();
+            let preview = preview_ruler(&before, &before.paths[1], Some(&[group]), &crate::smart_cmds::affine_homography(&a)).unwrap();
+            s.execute("edit.transform", json!({"layer":group.0,"matrix":a.m})).unwrap();
+            let st = s.active().unwrap();
+            let named = &st.doc.paths[1];
+            let after = live_symmetry::preset(named).unwrap();
+            assert_eq!(preview, after);
+            // The child's own center at (30,50) must follow the full affine transform.
+            assert!((after.center[0] - 55.).hypot(after.center[1] - 35.) < 1e-7);
+            assert!(crate::symmetry_cmds::draws(&after, named), "{mode} must stay evenly spaced after stretching a folder");
+            assert_eq!(st.symmetry, active_in(&st.doc));
+            assert!(s.undo());
+            assert_eq!(s.active().unwrap().doc, before);
+        }
+    }
+
+    #[test]
+    fn a_live_wedge_follows_a_flipped_folder_and_whole_canvas() {
+        let (mut s, group, _) = drawing();
+        let name = s.active().unwrap().doc.paths[0].name.clone();
+        s.execute("paint.configureRuler", json!({"ruler": name,"mode":"radial","axes":4})).unwrap();
+        s.execute("layer.liveSymmetry", json!({"layer":group.0, "region":{"sector":1}})).unwrap();
+        let source = |s: &Session, x: f64| {
+            let maps = live_symmetry::placements(&s.active().unwrap().doc, group).unwrap();
+            maps[0].includes(photocraft_geom::Point::new(x, 30.))
+        };
+        assert!(source(&s, 60.) && !source(&s, 40.));
+        s.execute("edit.transform", json!({"layer":group.0, "matrix":[-1,0,0,1,100,0]})).unwrap();
+        assert!(source(&s, 40.) && !source(&s, 60.));
+        s.execute("image.imageRotation.flipCanvasHorizontal", json!({})).unwrap();
+        assert!(source(&s, 60.) && !source(&s, 40.));
+        assert!(s.undo());
+        assert!(source(&s, 40.) && !source(&s, 60.));
     }
 }

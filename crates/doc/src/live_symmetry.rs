@@ -1,18 +1,88 @@
-//! Document-space reflections shared by the brush, compositor, hit testing and extraction.
-//! There are no generated layers in the document until a reflection is extracted.
-use crate::{Document, Layer, LayerContent, LayerId, NamedPath, RulerParent, RulerScope, RulerSettings};
-use photocraft_geom::{Affine, Point};
+//! Document-space copies shared by the brush, compositor, hit testing and extraction.
+//! There are no generated layers in the document until a copy is extracted.
+use crate::{Document, Layer, LayerContent, LayerId, NamedPath, Path, RulerParent, RulerScope, RulerSettings};
+pub use photocraft_geom::symmetry::MAX_PLACEMENTS;
+use photocraft_geom::{
+    Affine, Point,
+    symmetry::{PresetSymmetry, SymmetryMode, same_transform},
+};
 use serde::{Deserialize, Serialize};
 
-pub const MAX_PLACEMENTS: usize = 20;
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
 pub enum LiveRegion {
     #[default]
     Entire,
     Left,
     Right,
+    /// One-based, clockwise from the first upward ray of an unturned ruler.
+    Sector(u8),
+}
+
+impl LiveRegion {
+    pub fn accepts(self, path: &NamedPath) -> bool {
+        match self {
+            Self::Entire => true,
+            Self::Left | Self::Right => straight(path),
+            Self::Sector(i) => sector_count(path).is_some_and(|n| (1..=n).contains(&i)),
+        }
+    }
+}
+
+/// Preserve a detached copy by the operation it used, even after renaming or
+/// moving the ruler. Store a turn as a reduced fraction so a 90° copy keeps
+/// its identity when, for example, a four-segment ruler grows to eight.
+/// Old files store the single reflection of a straight ruler as a bare name.
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(untagged)]
+pub enum Step {
+    Mirror(String),
+    Repeat { ruler: String, turn: [u8; 2], mirrored: bool },
+}
+
+impl Step {
+    fn new(path: &NamedPath, preset: PresetSymmetry, index: usize) -> Self {
+        if straight(path) {
+            return Self::Mirror(path.name.clone());
+        }
+        let n = preset.axes;
+        // transforms() gives the N mirrors first, then all N-1 nonzero turns.
+        let mirrors = if preset.mode == SymmetryMode::Radial { 0 } else { usize::from(n) };
+        let mirrored = index < mirrors;
+        let k = if mirrored { index } else { index - mirrors + 1 } as u8;
+        let (mut a, mut b) = (n, k);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        Self::Repeat { ruler: path.name.clone(), turn: [k / a, n / a], mirrored }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Mirror(name) | Self::Repeat { ruler: name, .. } => name,
+        }
+    }
+
+    pub fn name_mut(&mut self) -> &mut String {
+        match self {
+            Self::Mirror(name) | Self::Repeat { ruler: name, .. } => name,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::Mirror(name) => name.clone(),
+            Self::Repeat { ruler, turn: [k, n], mirrored } => {
+                let symbol = if *mirrored { "↔" } else { "↻" };
+                format!("{ruler} {symbol} {k}/{n}")
+            }
+        }
+    }
+
+    pub fn transform(&self, path: &NamedPath) -> Option<Affine> {
+        let preset = preset(path)?;
+        preset.transforms().into_iter().enumerate().find_map(|(i, m)| (Self::new(path, preset, i) == *self).then_some(m))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
@@ -23,8 +93,7 @@ pub struct LiveSymmetry {
     pub inherit: bool,
     pub region: LiveRegion,
     pub selectable: bool,
-    /// A path through the hierarchy identifies a detached copy even after moving its axes.
-    pub excluded: Vec<Vec<String>>,
+    pub excluded: Vec<Vec<Step>>,
 }
 
 impl Default for LiveSymmetry {
@@ -33,27 +102,89 @@ impl Default for LiveSymmetry {
     }
 }
 
+/// Two inward-facing unit normals at the sector origin. In screen space
+/// clockwise increases the angle. Each sector spans at most half a turn.
+#[derive(Clone, Copy, Debug)]
+struct Sector {
+    center: [f64; 2],
+    normals: [[f64; 2]; 2],
+    radial: bool,
+    half: bool,
+}
+
+impl Sector {
+    fn new(p: PresetSymmetry, index: u8, count: u8) -> Self {
+        let width = std::f64::consts::TAU / f64::from(count);
+        let angle = p.rotation.to_radians() + width * f64::from(index - 1);
+        let (y, x) = angle.sin_cos();
+        let (v, u) = (angle + width).sin_cos();
+        Self { center: p.center, normals: [[x, y], [-u, -v]], radial: p.mode == SymmetryMode::Radial, half: count == 2 }
+    }
+
+    fn distances(&self, point: Point) -> [f64; 2] {
+        self.normals.map(|[x, y]| x * (point.x - self.center[0]) + y * (point.y - self.center[1]))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Placement {
     pub map: Affine,
     pub axis: Option<[f64; 4]>,
     pub region: LiveRegion,
-    pub key: Vec<String>,
+    pub key: Vec<Step>,
+    sector: Option<Sector>,
     owns_edge: bool,
+    owns_center: bool,
 }
 
 impl Placement {
-    /// Test a point in the unreflected source. On the line itself only one side contributes.
+    /// Test a point in the untransformed source. Reflected wedges share
+    /// boundaries with unreflected ones. Pure rotations own their starting
+    /// ray but delegate the far edge to the next rotation.
     pub fn includes(&self, point: Point) -> bool {
+        if let Some(wedge) = self.sector {
+            let [a, b] = wedge.distances(point);
+            if a < -1e-8 || b < -1e-8 {
+                return false;
+            }
+            if a > 1e-8 && b > 1e-8 {
+                return true;
+            }
+            let (dx, dy) = (point.x - wedge.center[0], point.y - wedge.center[1]);
+            if dx.abs() < 1e-8 && dy.abs() < 1e-8 {
+                return self.owns_center;
+            }
+            if !wedge.radial {
+                return self.owns_edge;
+            }
+            // For a half turn the two cut lines coincide. The start ray
+            // and the end ray face in opposite directions along that line.
+            if wedge.half {
+                let [x, y] = wedge.normals[0];
+                return y * dx - x * dy > 0.;
+            }
+            return b > 1e-8;
+        }
         let Some([x, y, u, v]) = self.axis else { return true };
         let cross = (u - x) * (point.y - y) - (v - y) * (point.x - x);
         if cross.abs() < 1e-8 {
             return self.owns_edge;
         }
         match self.region {
-            LiveRegion::Entire => true,
+            LiveRegion::Entire | LiveRegion::Sector(_) => true,
             LiveRegion::Left => cross > 0.,
             LiveRegion::Right => cross < 0.,
+        }
+    }
+
+    /// A thin wedge can cut the middle of a tile while missing every corner.
+    /// Cull only if every corner is outside the same half-plane.
+    pub fn may_intersect(&self, corners: [Point; 4]) -> bool {
+        if let Some(wedge) = self.sector {
+            let distances = corners.map(|p| wedge.distances(p));
+            (0..2).all(|i| distances.iter().any(|d| d[i] >= -1e-8))
+        } else {
+            corners.iter().any(|p| self.includes(*p))
         }
     }
 }
@@ -77,8 +208,48 @@ pub fn straight(path: &NamedPath) -> bool {
     matches!(path.symmetry.as_ref().and_then(|s| s.preset.as_deref()), Some("vertical" | "horizontal" | "diagonal"))
 }
 
+/// A saved ruler encodes its center, rotation and count in the path geometry.
+/// Radial spokes start at the center. All other axes pass through it.
+pub fn preset_of_path(mode: SymmetryMode, path: &Path) -> Option<PresetSymmetry> {
+    let knots = &path.subpaths.first()?.knots;
+    let (a, b) = (knots.first()?.anchor, knots.last()?.anchor);
+    if a == b {
+        return None;
+    }
+    let initial = match mode {
+        SymmetryMode::Horizontal => 0.0,
+        SymmetryMode::Diagonal => 45.0,
+        SymmetryMode::Radial => 270.0,
+        SymmetryMode::Vertical | SymmetryMode::Dual | SymmetryMode::Mandala => 90.0,
+    };
+    let center = if mode == SymmetryMode::Radial { [a.x, a.y] } else { [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0] };
+    let preset = PresetSymmetry::new(mode, center, (b.y - a.y).atan2(b.x - a.x).to_degrees() - initial)?;
+    match preset.has_axes() {
+        true => preset.with_ruler_axes(u8::try_from(path.subpaths.len()).ok()?),
+        false => Some(preset),
+    }
+}
+
+pub fn preset(path: &NamedPath) -> Option<PresetSymmetry> {
+    let mode = SymmetryMode::from_id(path.symmetry.as_ref()?.preset.as_deref()?)?;
+    preset_of_path(mode, &path.path)
+}
+
+pub fn is_ruler(path: &NamedPath) -> bool {
+    preset(path).is_some()
+}
+
+pub fn sector_count(path: &NamedPath) -> Option<u8> {
+    let p = preset(path)?;
+    match p.mode {
+        SymmetryMode::Dual | SymmetryMode::Mandala => Some(2 * p.axes),
+        SymmetryMode::Radial => Some(p.axes),
+        _ => None,
+    }
+}
+
 fn active(path: &NamedPath) -> bool {
-    path.symmetry.as_ref().is_some_and(|s| s.active) && straight(path)
+    path.symmetry.as_ref().is_some_and(|s| s.active) && is_ruler(path)
 }
 
 /// Inheritance follows the layer tree, so moving a layer between folders never
@@ -153,41 +324,104 @@ fn line(p: &NamedPath) -> Option<[f64; 4]> {
     Some([a.x, a.y, b.x, b.y])
 }
 
-/// Reflect across a non-degenerate straight ruler.
-pub fn ruler_map(path: &NamedPath) -> Option<Affine> {
-    line(path).map(reflection)
+fn source_ruler<'a>(doc: &'a Document, id: LayerId, options: &LiveSymmetry) -> Option<&'a NamedPath> {
+    match options.ruler.as_deref() {
+        Some(name) => doc.paths.iter().find(|p| p.name == name),
+        None => branch(doc, id, options, &[]).ok()?.first().copied(),
+    }
 }
 
-fn reflection([x, y, u, v]: [f64; 4]) -> Affine {
-    let d = (u - x).hypot(v - y);
-    let (dx, dy) = ((u - x) / d, (v - y) / d);
-    let (a, b) = (dx * dx - dy * dy, 2. * dx * dy);
-    Affine { m: [a, b, b, -a, x - a * x - b * y, y - b * x + a * y] }
+/// A ruler can change between a single line and a multi-axis preset. A
+/// region that no longer exists must not make artwork disappear.
+pub fn reset_invalid_regions(doc: &mut Document) {
+    let mut reset = Vec::new();
+    for (_, _, layer) in doc.walk() {
+        let Some(options) = layer.live_symmetry.as_ref().filter(|o| o.region != LiveRegion::Entire) else { continue };
+        if source_ruler(doc, layer.id, options).is_some_and(|path| !options.region.accepts(path)) {
+            reset.push(layer.id);
+        }
+    }
+    for id in reset {
+        if let Some(options) = doc.layer_mut(id).and_then(|l| l.live_symmetry.as_mut()) {
+            options.region = LiveRegion::Entire;
+        }
+    }
+}
+
+/// The first axis follows the transformed owner. A flip reverses the order
+/// of all its sectors and turns, including the ones previously detached.
+pub fn flip_regions(doc: &mut Document, reversed: &[String]) {
+    if reversed.is_empty() {
+        return;
+    }
+    let mut updates = Vec::new();
+    for (_, _, layer) in doc.walk() {
+        let Some(options) = &layer.live_symmetry else { continue };
+        let mut next = options.clone();
+        if let Some(path) = source_ruler(doc, layer.id, options).filter(|p| reversed.contains(&p.name)) {
+            next.region = match options.region {
+                LiveRegion::Left => LiveRegion::Right,
+                LiveRegion::Right => LiveRegion::Left,
+                LiveRegion::Sector(i) if options.region.accepts(path) => LiveRegion::Sector(sector_count(path).unwrap_or(i) + 1 - i),
+                other => other,
+            };
+        }
+        for step in next.excluded.iter_mut().flatten() {
+            if let Step::Repeat { ruler, turn: [k, n], .. } = step
+                && reversed.contains(ruler)
+                && *k > 0
+                && *k < *n
+            {
+                *k = *n - *k;
+            }
+        }
+        if next != *options {
+            updates.push((layer.id, next));
+        }
+    }
+    for (id, options) in updates {
+        if let Some(layer) = doc.layer_mut(id) {
+            layer.live_symmetry = Some(options);
+        }
+    }
 }
 
 fn maps(chain: &[&NamedPath], options: &LiveSymmetry) -> Result<Vec<Placement>, String> {
-    if chain.is_empty() {
+    let Some(&first) = chain.first() else {
         return Ok(vec![]);
-    }
-    let axis = if options.region == LiveRegion::Entire { None } else { line(chain[0]) };
-    let mut out = vec![Placement { map: Affine::IDENTITY, axis, region: options.region, key: vec![], owns_edge: true }];
+    };
+    // Automatic can move to a different kind of ruler when layers are
+    // regrouped or their active guides change.
+    let region = if options.region.accepts(first) { options.region } else { LiveRegion::Entire };
+    let axis = if region == LiveRegion::Entire { None } else { line(first) };
+    let sector = match (region, preset(first), sector_count(first)) {
+        (LiveRegion::Sector(i), Some(p), Some(count)) => Some(Sector::new(p, i, count)),
+        _ => None,
+    };
+    let mut out = vec![Placement { map: Affine::IDENTITY, axis, region, key: vec![], sector, owns_edge: true, owns_center: true }];
     for (level, path) in chain.iter().enumerate() {
-        let mirror = reflection(line(path).ok_or_else(|| "A live ruler must be a finite line".to_owned())?);
-        for i in 0..out.len() {
-            let map = mirror.mul(&out[i].map);
-            if out.iter().any(|p| p.map.m.iter().zip(map.m).all(|(x, y)| (x - y).abs() < 1e-8)) {
-                continue;
+        let ruler = preset(path).ok_or_else(|| "Invalid live symmetry ruler".to_owned())?;
+        // Compose the complete child pattern with each parent operation once.
+        let child_count = out.len();
+        for (index, transform) in ruler.transforms().into_iter().enumerate() {
+            let step = Step::new(path, ruler, index);
+            for i in 0..child_count {
+                let map = transform.mul(&out[i].map);
+                if out.iter().any(|p| same_transform(&p.map, &map)) {
+                    continue;
+                }
+                if out.len() >= MAX_PLACEMENTS {
+                    return Err(format!("Live symmetry exceeds {MAX_PLACEMENTS} placements"));
+                }
+                let mut next = out[i].clone();
+                next.map = map;
+                next.key.push(step.clone());
+                if level == 0 {
+                    next.owns_edge = transform.determinant() > 0.;
+                    next.owns_center = false;
+                }
+                out.push(next);
             }
-            if out.len() >= MAX_PLACEMENTS {
-                return Err("Live symmetry exceeds 20 placements".to_owned());
-            }
-            let mut next = out[i].clone();
-            next.map = map;
-            next.key.push(path.name.clone());
-            if level == 0 {
-                next.owns_edge = false
-            }
-            out.push(next);
         }
     }
     out.retain(|p| p.key.is_empty() || !options.excluded.contains(&p.key));
@@ -224,7 +458,7 @@ pub fn walk_live<'a>(doc: &'a Document, id: LayerId, mut visit: impl FnMut(&'a L
         let maps = maps(&chain, options)?;
         total *= maps.len().max(1);
         if total > MAX_PLACEMENTS {
-            return Err("Nested live symmetry exceeds 20 placements".to_owned());
+            return Err(format!("Nested live symmetry exceeds {MAX_PLACEMENTS} placements"));
         }
         visit(layer, &chain, maps);
         used.extend(chain);

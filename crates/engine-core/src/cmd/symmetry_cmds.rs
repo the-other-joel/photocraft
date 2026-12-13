@@ -1,4 +1,4 @@
-//! Per-document painting symmetry: straight presets, independent rulers or a sampled Bézier path.
+//! Per-document painting symmetry: presets, nested rulers or a sampled Bézier path.
 //! Path samples reflect across their nearest segment, including curved paths.
 
 use photocraft_doc::RulerParent;
@@ -25,7 +25,10 @@ mod ruler_tests;
 mod rulers;
 mod settings;
 pub use follow::{before_ruler_edit, carry_ruler_children, preview_live_ruler, preview_ruler_edit};
-pub use hierarchy::{RulerBranch, RulerGuide, RulerOptions, RulerSuspend, StrokeSymmetry, resolve_stroke, ruler_guides, ruler_guides_with, ruler_parent};
+pub use hierarchy::{
+    RulerBranch, RulerGuide, RulerOptions, RulerSuspend, StrokeSymmetry, resolve_stroke, ruler_guides, ruler_guides_with, ruler_parent, ruler_positions,
+};
+pub use photocraft_doc::live_symmetry::preset_of_path;
 pub(crate) use rulers::MAX_RULERS;
 pub use rulers::{Ruler, box_path_for_ruler, can_add_ruler, can_extend_rulers};
 pub(crate) use settings::update_links;
@@ -47,10 +50,10 @@ pub struct SymmetryAxis {
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub enum PaintingSymmetry {
     Path(SymmetryAxis),
-    /// A straight symmetry, and the name of the saved symmetry path it stands for (`None`: a tool
+    /// A preset, and the name of the saved symmetry path it stands for (`None`: a tool
     /// setting, which no path stands for even when one draws the same axes).
     Preset(PresetSymmetry, Option<String>),
-    /// Independently placed, single-axis symmetry paths, in document order.
+    /// Saved symmetry rulers, in document order.
     Rulers(Vec<Ruler>),
 }
 
@@ -62,7 +65,7 @@ impl PaintingSymmetry {
             Self::Path(_) => None,
         }
     }
-    /// The saved symmetry path a straight symmetry stands for.
+    /// The saved symmetry path a preset stands for.
     pub fn bound_path(&self) -> Option<&str> {
         match self {
             Self::Preset(_, bound) => bound.as_deref(),
@@ -80,14 +83,14 @@ impl PaintingSymmetry {
         match self {
             Self::Path(_) => 1,
             Self::Preset(p, _) => p.mirror_count(),
-            Self::Rulers(group) => rulers::distinct(group).count(),
+            Self::Rulers(group) => rulers::distinct(group).len(),
         }
     }
     pub fn reflected_passes(&self, points: &[StrokePoint]) -> Vec<Vec<StrokePoint>> {
         match self {
             Self::Path(axis) => vec![axis.reflect_points(points)],
             Self::Preset(p, _) => p.reflected_passes(points),
-            Self::Rulers(group) => rulers::distinct(group).flat_map(|preset| preset.reflected_passes(points)).collect(),
+            Self::Rulers(group) => StrokeSymmetry::Mirrors(rulers::distinct(group)).reflected_passes(points),
         }
     }
     pub fn inspect(&self) -> Value {
@@ -152,13 +155,13 @@ impl PaintingSymmetry {
 }
 
 fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    let saved = p.get("history").and_then(Value::as_bool) == Some(true);
+    let limits = |mode: SymmetryMode| if saved { mode.ruler_axes_range() } else { mode.axes_range() };
     let fail = || {
+        let radial = limits(SymmetryMode::Radial).unwrap_or(symmetry::RADIAL_SEGMENTS);
+        let mandala = limits(SymmetryMode::Mandala).unwrap_or(symmetry::MANDALA_AXES);
         EngineError::Other(format!(
-            "symmetry requires a valid mode, a finite [x,y] centre, a finite rotation, and {}..={} radial or {}..={} mandala segments",
-            symmetry::RADIAL_SEGMENTS.start(),
-            symmetry::RADIAL_SEGMENTS.end(),
-            symmetry::MANDALA_AXES.start(),
-            symmetry::MANDALA_AXES.end()
+            "symmetry requires a valid mode, a finite [x,y] centre, a finite rotation, and {radial:?} radial or {mandala:?} mandala segments",
         ))
     };
     let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -184,22 +187,33 @@ fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
     };
     if preset.has_axes() {
         // Re-picking Radial or Mandala without a count keeps the document's current one.
-        let current = st.symmetry.as_ref().and_then(PaintingSymmetry::preset).filter(|c| c.mode == mode).map(|c| c.axes);
+        let current = st
+            .symmetry
+            .as_ref()
+            .and_then(PaintingSymmetry::preset)
+            .filter(|c| c.mode == mode)
+            .map(|c| c.axes)
+            .filter(|n| limits(mode).is_some_and(|range| range.contains(n)));
         let axes = match p.get("axes") {
             None => current.unwrap_or(preset.axes),
             Some(v) => v.as_u64().and_then(|n| u8::try_from(n).ok()).ok_or_else(fail)?,
         };
-        preset = preset.with_axes(axes).ok_or_else(fail)?;
+        preset = if saved { preset.with_ruler_axes(axes) } else { preset.with_axes(axes) }.ok_or_else(fail)?;
     }
     // The symmetry menu places a new symmetry as its own history state, as the reference does (#17381),
     // and as a new path "<Type> Symmetry N" in the Paths panel that becomes the active one (#17376).
     let add = rulers::adding(p)?;
-    if p.get("history").and_then(Value::as_bool) == Some(true) {
+    if saved {
         let before = st.symmetry.clone();
         let path =
             preset_path(&preset, [st.doc.size.width, st.doc.size.height]).ok_or_else(|| EngineError::Other("the symmetry's axes miss the canvas".into()))?;
         let name = new_path_name(&st.doc, mode);
-        let ruler = settings::creation(&st.doc, mode, p)?;
+        let ruler = settings::creation(&st.doc, p)?;
+        // Unscoped add was defined for independent straight mirrors. Require an explicit
+        // target for multi-axis additions so automation cannot silently multiply its strokes.
+        if add && preset.axes > 1 && ruler.is_none() {
+            return Err(EngineError::Other("Choose an owner for this ruler or pass owner: null for the entire document".into()));
+        }
         let symmetry = PaintingSymmetry::Preset(preset, Some(name.clone()));
         let result = symmetry.inspect();
         let after = if add { rulers::with_ruler(st, Ruler { name: name.clone(), preset })? } else { symmetry };
@@ -269,29 +283,6 @@ pub fn preset_path(preset: &PresetSymmetry, canvas: [u32; 2]) -> Option<Path> {
         .map(|[a, b]| Subpath::polyline(&[(a[0] + origin[0], a[1] + origin[1]), (b[0] + origin[0], b[1] + origin[1])]))
         .collect();
     (!subpaths.is_empty()).then(|| Path::new(subpaths))
-}
-
-/// The symmetry a path drawn by [`preset_path`] stands for: its first axis gives the centre (the
-/// axis' middle; a Radial ray's start) and the turn, and Radial's and Mandala's segment count is
-/// the path's axis count. `None` for a path with no nonzero first axis or a count out of range.
-pub(crate) fn preset_of_path(mode: SymmetryMode, path: &Path) -> Option<PresetSymmetry> {
-    let knots = &path.subpaths.first()?.knots;
-    let (a, b) = (knots.first()?.anchor, knots.last()?.anchor);
-    if a == b {
-        return None;
-    }
-    let initial = match mode {
-        SymmetryMode::Horizontal => 0.0,
-        SymmetryMode::Diagonal => 45.0,
-        SymmetryMode::Radial => 270.0,
-        SymmetryMode::Vertical | SymmetryMode::Dual | SymmetryMode::Mandala => 90.0,
-    };
-    let center = if mode == SymmetryMode::Radial { [a.x, a.y] } else { [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0] };
-    let preset = PresetSymmetry::new(mode, center, (b.y - a.y).atan2(b.x - a.x).to_degrees() - initial)?;
-    match preset.has_axes() {
-        true => preset.with_axes(u8::try_from(path.subpaths.len()).ok()?),
-        false => Some(preset),
-    }
 }
 
 /// The painting symmetry the saved path `named` gives: a type's path mirrors across its whole axes,
@@ -658,7 +649,11 @@ fn preset_map(p: &Value, center: [f64; 2]) -> Result<photocraft_geom::Affine> {
     let h = photocraft_algo::transform::Homography::rect_to_quad([r[0], r[1], r[2], r[3]], quad)
         .filter(|h| h.0.iter().all(|v| v.is_finite()) && h.inverse().is_some())
         .ok_or_else(|| bad("degenerate quad"))?;
-    let [cx, cy] = center;
+    local_ruler_map(&h, center).ok_or_else(|| bad("degenerate quad"))
+}
+
+/// Use the same local axes when the owner moves as when editing a ruler directly.
+pub(crate) fn local_ruler_map(h: &photocraft_algo::transform::Homography, [cx, cy]: [f64; 2]) -> Option<photocraft_geom::Affine> {
     let (ox, oy) = h.apply(cx, cy);
     // The linear part is the box map's Jacobian at the centre: a projective map bends unit steps,
     // but a line through the centre leaves it along the Jacobian's image of its direction.
@@ -666,7 +661,15 @@ fn preset_map(p: &Value, center: [f64; 2]) -> Result<photocraft_geom::Affine> {
     let w = h6 * cx + h7 * cy + h8;
     let m = [(h0 - ox * h6) / w, (h3 - oy * h6) / w, (h1 - ox * h7) / w, (h4 - oy * h7) / w];
     let m = [m[0], m[1], m[2], m[3], ox - m[0] * cx - m[2] * cy, oy - m[1] * cx - m[3] * cy];
-    m.iter().all(|v| v.is_finite()).then_some(photocraft_geom::Affine { m }).ok_or_else(|| bad("degenerate quad"))
+    m.iter().all(|v| v.is_finite()).then_some(photocraft_geom::Affine { m })
+}
+
+/// Keep all rays concentric and equally spaced when only the center, turn and size change.
+pub(crate) fn ruler_pose(old: PresetSymmetry, new: PresetSymmetry, scale: f64) -> photocraft_geom::Affine {
+    use photocraft_geom::Affine;
+    let [x, y] = old.center;
+    let [u, v] = new.center;
+    Affine::translate(-x, -y).then(&Affine::rotate((new.rotation - old.rotation).to_radians())).then(&Affine::scale(scale)).then(&Affine::translate(u, v))
 }
 
 /// Transform Symmetry's commit: the painting symmetry moved by the box, one Transform Path state. A
@@ -1097,7 +1100,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Set Painting Symmetry",
             menu: &[],
             shortcut: None,
-            params: r#"{"mode":"vertical|horizontal|dual|diagonal|radial|mandala","center":[x,y]?,"rotation":degrees?,"axes":segments?,"history":bool?,"add":bool?,"owner":layerId|null?,"scope":"layer|folder|document"?,"parent":"auto|independent|explicit|ignoreInherited"?,"parentRuler":name?,"locked":bool?,"visible":bool?,"followPosition":bool?,"followRotation":bool?} (Saved straight mirrors can use the attachment and parent arguments of paint.configureRuler. add: true with history: true adds a straight ruler to the active rulers, up to 19. history: true records a New Symmetry Path state and adds the path "<Type> Symmetry N" as the active symmetry path, as the symmetry menu does; without it the symmetry is a tool setting with no state and no path. With no rotation, Diagonal uses an axis through the chosen center, parallel to the canvas diagonal. For Diagonal, an explicit rotation is an offset from the fixed 45° axis, so 0 gives 45°. axes is the Segment Count: radial 2..=12 (default 5) paints that many turned copies, mandala 3..=10 (default 3) twice as many, each turn also mirrored.)"#,
+            params: r#"{"mode":"vertical|horizontal|dual|diagonal|radial|mandala","center":[x,y]?,"rotation":degrees?,"axes":segments?,"history":bool?,"add":bool?,"owner":layerId|null?,"scope":"layer|folder|document"?,"parent":"auto|independent|explicit|ignoreInherited"?,"parentRuler":name?,"locked":bool?,"visible":bool?,"followPosition":bool?,"followRotation":bool?} (Saved rulers can use the attachment and parent arguments of paint.configureRuler. add: true with history: true adds a ruler to the active rulers, up to 19. To add Dual, Radial or Mandala, choose an owner or pass owner: null for the document. history: true records a New Symmetry Path state and adds the path "<Type> Symmetry N" as the active symmetry path, as the symmetry menu does; without it the symmetry is a tool setting with no state and no path. With no rotation, Diagonal uses an axis through the chosen center, parallel to the canvas diagonal. For Diagonal, an explicit rotation is an offset from the fixed 45° axis, so 0 gives 45°. Saved rulers take axes 2..=32 for radial (default 5) and 3..=32 for mandala (default 3, each turn also mirrored). Temporary tool settings retain radial 2..=12 and mandala 3..=10.)"#,
             enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             run: set_preset,
             journal: true,
@@ -1117,7 +1120,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Make Symmetry Path",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":"work"|"layer"|savedPathName="work","add":bool?} — add: true includes a saved straight ruler alongside the active rulers. Otherwise mirror Brush, Pencil and Eraser strokes across the path; a saved path becomes the active symmetry path. One Symmetry Path history state"##,
+            params: r##"{"name":"work"|"layer"|savedPathName="work","add":bool?} — add: true includes a saved ruler alongside the active rulers. Otherwise mirror Brush, Pencil and Eraser strokes across the path; a saved path becomes the active symmetry path. One Symmetry Path history state"##,
             enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             run: enable,
             journal: true,

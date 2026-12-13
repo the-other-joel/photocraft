@@ -29,9 +29,15 @@ pub fn carry_ruler_children(doc: &mut Document, before: Option<Ruler>) -> Result
     Ok(())
 }
 
-/// A display-only document for a pending straight ruler edit. The saved paths are the
+/// A display-only document for a pending ruler edit. The saved paths are the
 /// compositor's inputs, including linked children whose guides may be hidden.
 pub fn preview_live_ruler(doc: &Document, name: &str, params: &serde_json::Value) -> Option<Document> {
+    if super::settings::has_geometry(params) {
+        let mut preview = doc.clone();
+        let index = preview.paths.iter().position(|p| p.name == name)?;
+        super::settings::edit_geometry(&mut preview, index, params).ok()?;
+        return Some(preview);
+    }
     let before = before_ruler_edit(doc, name).ok()??;
     let map = preset_map(params, before.preset.center).ok()?;
     let moved = PaintingSymmetry::Preset(before.preset, None).transform(&map)?.preset()?;

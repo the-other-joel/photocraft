@@ -244,6 +244,10 @@ pub(crate) fn transform_doc_marks(doc: &mut Document, a: &Affine) {
     for p in &mut doc.paths {
         p.path = p.path.transform(a);
     }
+    if a.determinant() < 0.0 && photocraft_doc::live_symmetry::any(doc) {
+        let flips: Vec<_> = doc.paths.iter().filter(|p| photocraft_doc::live_symmetry::is_ruler(p)).map(|p| p.name.clone()).collect();
+        photocraft_doc::live_symmetry::flip_regions(doc, &flips);
+    }
     if let Some(wp) = &mut doc.work_path {
         *wp = wp.transform(a);
     }

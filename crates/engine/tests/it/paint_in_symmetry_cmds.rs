@@ -42,6 +42,65 @@ mod preset_tests {
         s
     }
 
+    fn wheel(s: &mut Session, mode: &str, count: u8) {
+        let st = s.active().unwrap();
+        let child =
+            st.doc.paths.iter().find(|p| p.symmetry.as_ref().and_then(|v| v.ruler.as_ref()).is_some_and(|r| r.owner == st.active_layer)).unwrap().name.clone();
+        s.execute("paint.configureRuler", json!({"ruler":child,"mode":mode,"axes":count})).unwrap();
+    }
+
+    #[test]
+    fn a_radial_lasso_and_transparent_paint_reach_both_wheels_in_one_edit_each() {
+        let mut s = nested();
+        wheel(&mut s, "radial", 4);
+        // Square centered at (34,30), wheel centers (24,30) and (56,30).
+        let area = json!({"points":[[32,28],[36,28],[36,32],[32,32]],"opacity":0.5});
+        let marks = [(14, 30), (24, 20), (34, 30), (24, 40), (46, 30), (56, 20), (66, 30), (56, 40)];
+        let before = s.active().unwrap().history.past_len();
+        s.execute("paint.freehandFill", area.clone()).unwrap();
+        assert_eq!(s.active().unwrap().history.past_len(), before + 1);
+        for (x, y) in marks {
+            assert!((pixel(&s, x, y)[3] - 0.5).abs() < 0.02, "({x},{y})");
+        }
+        assert!(pixel(&s, 24, 30)[3] < 0.01);
+        s.execute("tools.setPaintColor", json!({"color":"transparent"})).unwrap();
+        s.execute("paint.freehandFill", area).unwrap();
+        assert!(marks.iter().all(|&(x, y)| (pixel(&s, x, y)[3] - 0.25).abs() < 0.02));
+        assert!(s.undo());
+        assert!(marks.iter().all(|&(x, y)| (pixel(&s, x, y)[3] - 0.5).abs() < 0.02));
+        assert!(s.undo());
+        assert!(marks.iter().all(|&(x, y)| pixel(&s, x, y)[3] < 0.01));
+    }
+
+    #[test]
+    fn too_many_positions_refuse_preview_stroke_and_fill_before_any_pixels_change() {
+        let mut s = nested();
+        wheel(&mut s, "mandala", 17);
+        let before = s.active().unwrap().doc.clone();
+        let history = s.active().unwrap().history.past_len();
+        let params = json!({"points":[[32,28],[36,28],[36,32],[32,32]],"size":3,"seed":3});
+        assert!(LiveStroke::begin(&s, &params).is_err());
+        for cmd in ["paint.stroke", "paint.pencil", "paint.freehandFill"] {
+            assert!(s.execute(cmd, params.clone()).is_err());
+            assert_eq!(s.active().unwrap().doc, before);
+            assert_eq!(s.active().unwrap().history.past_len(), history);
+        }
+        wheel(&mut s, "mandala", 16);
+        let live = LiveStroke::begin(&s, &params).unwrap();
+        assert_eq!(live.symmetry().unwrap().mirror_count() + 1, 64);
+        s.execute("paint.stroke", params).unwrap();
+        let st = s.active().unwrap();
+        let id = st.active_layer.unwrap();
+        let preview = live.doc.layer(id).unwrap().surface().unwrap();
+        let ink = st.doc.layer(id).unwrap().surface().unwrap();
+        for y in 0..61 {
+            for x in 0..81 {
+                assert_eq!(preview.rgba(x, y), ink.rgba(x, y), "({x},{y})");
+            }
+        }
+        assert!(pixel(&s, 32, 28)[3] > 0.5 && pixel(&s, 48, 28)[3] > 0.5);
+    }
+
     #[test]
     fn nested_marks_from_either_side_match_live_brush_pencil_eraser_and_undo() {
         for (command, erase) in [("paint.stroke", false), ("paint.pencil", false), ("paint.stroke", true)] {

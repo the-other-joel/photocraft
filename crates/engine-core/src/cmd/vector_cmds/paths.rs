@@ -85,6 +85,9 @@ pub(super) fn paths_list(s: &Session) -> Result<Value> {
             let mut item = json!({ "name": p.name, "knots": knots(&p.path), "subpaths": p.path.subpaths.len() });
             if let Some(sym) = p.symmetry.as_ref() {
                 item["symmetry"] = json!(sym);
+                if let Some(preset) = photocraft_doc::live_symmetry::preset(p) {
+                    item["geometry"] = json!(preset);
+                }
                 item["resolvedParent"] = json!(crate::symmetry_cmds::ruler_parent(doc, &p.name));
             }
             item

@@ -88,12 +88,12 @@ tablets against Photoshop side by side.
 
 | Mode | Status |
 |---|---|
-| Vertical, Horizontal, Dual axis, Diagonal | done |
+| Vertical, Horizontal, Dual Axis, Diagonal, Radial, Mandala | available as presets and attached rulers |
 | From a path (Make Symmetry Path) | done |
-| Independent straight rulers in the Paths panel | available with Brush, Pencil and Eraser |
-| Layer and folder mirrors in Symmetry Rulers | hierarchical raster painting with Brush, Pencil and Eraser |
+| Independent rulers in the Paths panel | available with Brush, Pencil and Eraser |
+| Layer and folder mirrors in Symmetry Rulers | hierarchical raster painting with Brush, Pencil, Eraser and Lasso Fill |
 | [Live symmetry on folders and Smart Objects](symmetry-rulers.md#live-symmetry-on-folders-and-smart-objects) | optional reflections of existing artwork and future edits |
-| Wavy, Circle, Spiral, Parallel Lines, Radial, Mandala | missing (#2659 was closed after the existing symmetry control became available in every theme, #2704) |
+| Wavy, Circle, Spiral, Parallel Lines | missing (#2659 was closed after the existing symmetry control became available in every theme, #2704) |
 
 ### Painting with nested rulers
 
@@ -112,7 +112,7 @@ in the brush options bar controls painting symmetry.
    ruler, or move outside the folder to draw without either ruler.
 
 The Layers panel menu also offers **Add Ruler** for the selected row. With a
-paint tool active, choosing Vertical, Horizontal or Diagonal from the butterfly
+paint tool active, choosing any of the six presets from the butterfly
 menu attaches a ruler to the selected layer or folder. To create a ruler that
 applies everywhere, choose **Add to > Entire document** in Symmetry Rulers.
 
@@ -151,8 +151,9 @@ the live reflections. The brush skips those axes when writing pixels so the
 folder can reflect the result once. See [Live symmetry on folders and Smart
 Objects](symmetry-rulers.md#live-symmetry-on-folders-and-smart-objects).
 
-Up to 19 rulers can be active. Each stroke supports 19 distinct reflected
-passes in addition to the original. Four nested mirrors can produce 16 marks.
+Up to 19 rulers can be active. A stroke supports up to 64 positions including
+the original and live repeats. Four nested mirrors can produce 16 marks.
+See [Choose a ruler](symmetry-rulers.md#choose-a-ruler) for counts and examples.
 If a setup exceeds the limit, choose a shorter branch or disable some rulers.
 The stroke is rejected before painting a partial result.
 
@@ -165,24 +166,23 @@ For an explicit link send `parent: "explicit"` and the parent's name as
 
 ### Painting with several rulers
 
-1. With Brush, Pencil or Eraser selected, choose Vertical, Horizontal or Diagonal from the
+1. With Brush, Pencil or Eraser selected, choose a ruler type from the
    symmetry menu. Position the first ruler and press Enter.
 2. In **Paths**, right-click the active symmetry path and choose **Add New Ruler**. Move
-   or rotate the new vertical line and press Enter. To reuse a saved straight ruler,
+   or rotate the new vertical line and press Enter. To reuse a saved ruler,
    right-click its row and choose **Add to Active Symmetry**.
 3. Use **Transform This Ruler** or **Disable Symmetry Path** on an active row to change
    just that ruler. **Symmetry Off** turns off the whole set. **Last Used Symmetry**
    brings it back. **Hide Symmetry** hides the guides while painting still mirrors.
 
-Each independent line reflects the original stroke once. Two independent rulers give up to three marks,
+Each independent ruler acts on the original stroke. Two independent straight mirrors give up to three marks,
 including the original. Coincident rulers share one reflection until you separate them.
 One Undo removes the entire stroke. A `.pcraft` document keeps up to 19 rulers active
-together. A straight preset adds to the placed straight rulers. Choosing a different
-kind of symmetry, such as Radial, replaces the active set.
+together. All six presets can join existing placed rulers.
 
 For automation, start with `paint.setSymmetry` and `{"mode":"vertical","history":true}`.
-Pass `"add":true` on subsequent saved presets or to `paint.symmetryFromPath` with a saved
-straight ruler's `name`. Pass its path name as `ruler` to `paint.transformSymmetry` or
+Pass `"add":true` and an explicit `owner` (layer ID or null) on subsequent saved presets.
+For an existing path, use `paint.symmetryFromPath` with its `name` and `"add":true`. Pass its path name as `ruler` to `paint.transformSymmetry` or
 as `name` to `paint.symmetryDisable`. Omitting the target transforms the first active ruler
 in Paths order or disables the whole set, respectively.
 

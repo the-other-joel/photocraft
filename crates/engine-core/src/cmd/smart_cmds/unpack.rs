@@ -319,7 +319,7 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
         let so = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let sm = smart(doc, id)?;
         let mut src = source(s, doc, sm)?;
-        let rulers: Vec<_> = std::mem::take(&mut src.paths).into_iter().filter(photocraft_doc::live_symmetry::straight).collect();
+        let rulers: Vec<_> = std::mem::take(&mut src.paths).into_iter().filter(photocraft_doc::live_symmetry::is_ruler).collect();
         let roots = src.layers.iter().map(|l| l.id).collect();
         // Keeping the filters needs one layer of contents (filters that act on the whole smart object
         // can't be baked into several), as the reference drops them otherwise; only the layer count

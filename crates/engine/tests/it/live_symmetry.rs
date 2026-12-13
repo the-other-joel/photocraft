@@ -190,3 +190,71 @@ fn separating_one_copy_leaves_the_others_live_and_survives_renaming_their_axes()
         assert!(ink(&s, x), "missing mark at {x}")
     }
 }
+
+#[test]
+fn a_detached_radial_turn_stays_detached_when_renamed_subdivided_and_reopened() {
+    let mut s = blank();
+    dab(&mut s);
+    let placed = smart(&mut s);
+    let axis = s.execute("paint.setSymmetry", json!({"mode":"radial","axes":4,"owner":placed.0,"history":true,"center":[40,40]})).unwrap();
+    enable(&mut s, placed);
+    assert!(ink(&s, 60));
+    let half_turn = s.execute("layer.pickAt", json!({"x":60,"y":40,"select":false})).unwrap();
+    let copy = s.execute("layer.expandSymmetry", json!({"layer":placed.0,"instance":half_turn["instance"]})).unwrap();
+    s.execute("layer.translate", json!({"layer":copy["created"][0],"dx":10,"dy":0})).unwrap();
+    s.execute("paint.configureRuler", json!({"ruler":axis["path"],"rename":"Wheel","axes":8})).unwrap();
+    let bytes = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &Default::default()).unwrap();
+    let doc = photocraft_format::load_from_bytes(&bytes).unwrap();
+    let placed = doc.walk().into_iter().find(|(_, _, l)| l.live_symmetry.is_some()).unwrap().2.id;
+    *s.active_mut().unwrap() = DocState::new(doc, None);
+    assert!(!ink(&s, 60), "the extracted half-turn must not grow back next to its moved layer");
+    assert!(ink(&s, 70));
+    let info = s.execute("layer.liveSymmetry", json!({"layer":placed.0})).unwrap();
+    assert_eq!(info["placements"].as_array().unwrap().len(), 7, "all other angles still appear");
+    s.execute("layer.duplicate", json!({"layer":placed.0})).unwrap();
+    let dup = s.execute("layer.liveSymmetry", json!({})).unwrap();
+    assert_eq!(dup["placements"].as_array().unwrap().len(), 7, "the copy uses its own renamed exclusions");
+}
+
+#[test]
+fn dragging_a_live_turn_uses_its_inverse_and_editing_the_source_sector_is_reversible() {
+    let mut s = blank();
+    dab(&mut s);
+    let placed = smart(&mut s);
+    let axis = s.execute("paint.setSymmetry", json!({"mode":"radial","axes":4,"history":true,"center":[40,40]})).unwrap();
+    enable(&mut s, placed);
+    let turn = s.execute("layer.pickAt", json!({"x":40,"y":20,"select":false})).unwrap();
+    s.execute("layer.transformReflection", json!({"layer":placed.0,"instance":turn["instance"],"matrix":[1,0,0,1,8,0]})).unwrap();
+    let st = s.active().unwrap();
+    let render = photocraft_compose::render(&st.doc, st.doc.bounds());
+    assert!(render.get(48, 20)[0] < 0.2 && render.get(20, 32)[0] < 0.2);
+    assert!(!ink(&s, 20));
+    assert!(s.undo());
+    let patch = |i| json!({"layer":placed.0,"region":{"sector":i}});
+    assert!(s.execute("layer.liveSymmetry", patch(5)).is_err());
+    s.execute("layer.liveSymmetry", patch(1)).unwrap();
+    assert!(!ink(&s, 20), "the source is outside the top-right sector");
+    s.execute("paint.configureRuler", json!({"ruler":axis["path"],"mode":"vertical"})).unwrap();
+    assert!(ink(&s, 20), "changing to a line restores the entire source");
+    assert!(s.undo());
+    assert!(!ink(&s, 20));
+}
+
+#[test]
+fn a_live_mandala_under_an_offset_folder_mirror_rejects_partial_results() {
+    let mut s = blank();
+    dab(&mut s);
+    let placed = smart(&mut s);
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    let folder = active(&s);
+    mirror(&mut s, folder, 64, false);
+    let axis = s
+        .execute("paint.setSymmetry", json!({"mode":"mandala","owner":placed.0,"axes":16,"center":[40,40],"history":true,"parent":"auto","add":true}))
+        .unwrap();
+    enable(&mut s, folder);
+    enable(&mut s, placed);
+    assert!(ink(&s, 60) && ink(&s, 68));
+    let before = s.active().unwrap().doc.clone();
+    assert!(s.execute("paint.configureRuler", json!({"ruler":axis["path"],"axes":17})).is_err());
+    assert_eq!(s.active().unwrap().doc, before);
+}

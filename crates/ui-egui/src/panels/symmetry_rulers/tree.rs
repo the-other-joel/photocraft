@@ -9,7 +9,7 @@ use craft::ui::list::{List, ListRow};
 use craft::ui::primitives::IconSpec;
 use photocraft_doc::{Document, LayerId, NamedPath, RulerParent};
 
-use super::{Action, is_straight, parent_value, ruler_parent, settings};
+use super::{Action, is_ruler, parent_value, ruler_parent, settings};
 
 struct Node<'a> {
     path: &'a NamedPath,
@@ -77,9 +77,9 @@ impl ItemSource<String> for Tree<'_> {}
 fn rows<'a>(doc: &'a Document, closed: &HashSet<String>) -> Tree<'a> {
     let mut children: HashMap<String, Vec<&NamedPath>> = HashMap::new();
     let mut stack = Vec::new();
-    for p in doc.paths.iter().rev().filter(|p| is_straight(p)) {
+    for p in doc.paths.iter().rev().filter(|p| is_ruler(p)) {
         if let Some(parent) = ruler_parent(doc, &p.name)
-            && doc.paths.iter().any(|q| q.name == parent && is_straight(q))
+            && doc.paths.iter().any(|q| q.name == parent && is_ruler(q))
         {
             children.entry(parent).or_default().push(p);
         } else {
@@ -109,6 +109,8 @@ fn row(doc: &Document, node: &Node<'_>) -> ListRow<'static> {
     let icon = match node.path.symmetry.as_ref().and_then(|s| s.preset.as_deref()) {
         Some("horizontal") => "symmetry_horizontal",
         Some("diagonal") => "symmetry_diagonal",
+        Some("dual") => "symmetry_dual",
+        Some("radial" | "mandala") => "painting_symmetry",
         _ => "symmetry_vertical",
     };
     let mut row = ListRow::new(name.clone()).depth(node.depth).icon(IconSpec::svg(IconId::new(icon)));
@@ -164,7 +166,7 @@ pub(super) fn show<'a>(
     let mut choice = current.map(|n| Selection::single(n.path.name.clone())).unwrap_or_default();
     let mut list = List::<String>::new(tl!("Ruler hierarchy"))
         .tree(true)
-        .empty(tl!("Add a straight ruler to a layer or folder."))
+        .empty(tl!("Add a ruler to a layer or folder."))
         .max_rows(6)
         .select(SelectMode::Single)
         .reorder(ReorderRule::new().into_groups())

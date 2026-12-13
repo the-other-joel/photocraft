@@ -31,7 +31,7 @@ fn insert(doc: &mut Document, mut paths: Vec<NamedPath>, roots: &[LayerId]) -> R
     if count > crate::symmetry_cmds::MAX_RULERS {
         return Err(other("Too many active rulers. Disable some rulers before copying these layers."));
     }
-    if count > 1 && enabled.any(|p| !live_symmetry::straight(p)) {
+    if count > 1 && enabled.any(|p| !live_symmetry::is_ruler(p)) {
         return Err(other("Disable the other painting symmetry before adding these rulers."));
     }
     let mut taken: HashSet<_> = doc.paths.iter().map(|p| p.name.clone()).collect();
@@ -63,7 +63,7 @@ fn insert(doc: &mut Document, mut paths: Vec<NamedPath>, roots: &[LayerId]) -> R
             let root = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             crate::image_cmds::for_each_layer(std::slice::from_mut(root), &mut |l| {
                 if let Some(live) = &mut l.live_symmetry {
-                    for name in live.ruler.iter_mut().chain(live.excluded.iter_mut().flatten()) {
+                    for name in live.ruler.iter_mut().chain(live.excluded.iter_mut().flatten().map(live_symmetry::Step::name_mut)) {
                         rename(name, &names);
                     }
                 }
@@ -160,7 +160,12 @@ pub(super) fn embed(doc: &Document, sub: &mut Document) -> Result<()> {
         for (_, _, layer) in doc.walk() {
             let Some(live) = &layer.live_symmetry else { continue };
             let inside = sub.layer(layer.id).is_some_and(|l| l.live_symmetry.is_some());
-            let crosses = live.ruler.iter().chain(live.excluded.iter().flatten()).any(|name| moving.contains(name) != inside);
+            let crosses = live
+                .ruler
+                .iter()
+                .map(String::as_str)
+                .chain(live.excluded.iter().flatten().map(live_symmetry::Step::name))
+                .any(|name| moving.contains(name) != inside);
             let keys = |d| live_symmetry::placements(d, layer.id).map(|maps| maps.into_iter().map(|m| m.key).collect::<Vec<_>>()).map_err(other);
             if crosses || (inside && keys(doc)? != keys(sub)?) {
                 return Err(other(format!(
@@ -220,7 +225,13 @@ pub(super) fn unpack(
             changed = true;
         }
     }
-    for p in &mut paths {
+    // Resolve names after insertion, which may rename incoming paths
+    // that collide with a ruler in the destination document.
+    let mut flips = Vec::new();
+    for (i, p) in paths.iter_mut().enumerate() {
+        if owned_rulers::reversed(p, placement) {
+            flips.push(doc.paths.len() + i);
+        }
         if let Some(sym) = &mut p.symmetry {
             let r = sym.ruler.get_or_insert_with(Default::default);
             if r.scope == RulerScope::Document {
@@ -231,6 +242,8 @@ pub(super) fn unpack(
         owned_rulers::replace(p, placement)?;
     }
     insert(doc, paths, roots)?;
+    let names: Vec<_> = flips.into_iter().filter_map(|i| doc.paths.get(i).map(|p| p.name.clone())).collect();
+    live_symmetry::flip_regions(doc, &names);
     Ok(changed)
 }
 

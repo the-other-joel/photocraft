@@ -1,7 +1,7 @@
 //! The dockable Symmetry Rulers panel. A ruler's saved path is the shared
 //! selection in this panel, Layers and Paths, including its transform handles.
 use craft::behavior::{IconId, Value as Choice};
-use craft::ui::buttons::{Button, IconButton};
+use craft::ui::buttons::{Button, IconButton, SplitButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
@@ -10,9 +10,10 @@ use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::with_env;
 use craft::ui::sections::Section;
-use craft::ui::text::TextField;
+use craft::ui::text::{NumberField, TextField};
 use photocraft_doc::{Document, LayerContent, LayerId, NamedPath, RulerParent, RulerScope, RulerSettings};
 use photocraft_engine::symmetry_cmds::{RulerBranch, RulerOptions, RulerSuspend, can_extend_rulers, is_symmetry_of, ruler_parent};
+use photocraft_paint::symmetry::{MAX_COORDINATE, MAX_PLACEMENTS, PresetSymmetry, SymmetryMode};
 use serde_json::{Value, json};
 
 use crate::{PhotocraftApp, symmetry_ui};
@@ -24,7 +25,7 @@ pub(super) use indicators::Indicators;
 #[cfg(test)]
 mod tests;
 
-use photocraft_doc::live_symmetry::straight as is_straight;
+use photocraft_doc::live_symmetry::is_ruler;
 
 fn settings(path: &NamedPath) -> RulerSettings {
     path.symmetry.as_ref().and_then(|s| s.ruler.clone()).unwrap_or_else(|| RulerSettings { parent: RulerParent::Independent, ..Default::default() })
@@ -43,7 +44,7 @@ enum Action {
 }
 
 fn select_paint_tool(app: &mut PhotocraftApp) -> Result<(), String> {
-    if !symmetry_ui::supports_symmetry(app.ui.tool) {
+    if !symmetry_ui::shows_guides(app) {
         let ctx = app.ctx().clone();
         crate::menus::invoke(app, &ctx, "tools.select.brush", json!({}))?;
     }
@@ -163,7 +164,83 @@ fn parent_value(parent: &RulerParent) -> Value {
     }
 }
 
-fn properties(ui: &mut egui::Ui, doc: &Document, path: &NamedPath, subtree: &std::collections::HashSet<&str>, active: bool, action: &mut Option<Action>) {
+fn mode_name(mode: SymmetryMode) -> &'static str {
+    match mode {
+        SymmetryMode::Vertical => tl!("Vertical"),
+        SymmetryMode::Horizontal => tl!("Horizontal"),
+        SymmetryMode::Dual => tl!("Dual Axis"),
+        SymmetryMode::Diagonal => tl!("Diagonal"),
+        SymmetryMode::Radial => tl!("Radial"),
+        SymmetryMode::Mandala => tl!("Mandala"),
+    }
+}
+
+fn geometry(ui: &mut egui::Ui, st: &photocraft_engine::DocState, name: &str, p: PresetSymmetry, locked: bool, patch: &mut Value) {
+    let choices = SymmetryMode::ALL.map(|mode| Entry::new(mode, mode_name(mode)));
+    if !locked {
+        if let Some(mode) = picker(ui, tl!("Type"), p.mode, &choices) {
+            patch["mode"] = json!(mode.id());
+            return;
+        }
+    } else {
+        Text::new(mode_name(p.mode)).show(ui);
+    }
+    if let Some(range) = p.mode.ruler_axes_range() {
+        let label = tl!("Segments");
+        let bounds = f64::from(*range.start())..=f64::from(*range.end());
+        Field::new(label).enabled(!locked).show(ui, |ui, _| {
+            let shown = NumberField::new(label, Bind::given(Some(f64::from(p.axes))))
+                .edit_target((st.doc.id.0, name, label))
+                .range(bounds.clone())
+                .step(1.0)
+                .commit_decimals(0)
+                .popup_slider(bounds.clone())
+                .show(ui);
+            let events = &shown.edit.events;
+            if !events.is_empty() {
+                let next = events.value().copied().flatten().map(|n| n.round() as u8).filter(|n| range.contains(n));
+                if events.ended().is_some() {
+                    symmetry_ui::preview_segments(ui.ctx(), st, name, None);
+                    if events.committed().is_some()
+                        && let Some(count) = next.filter(|n| *n != p.axes)
+                    {
+                        patch["axes"] = json!(count);
+                    }
+                } else if let Some(n) = next {
+                    symmetry_ui::preview_segments(ui.ctx(), st, name, Some(n));
+                }
+            }
+        });
+    }
+    let number = |ui: &mut egui::Ui, label: &'static str, value: f64, lo: f64, hi: f64| {
+        Field::new(label)
+            .enabled(!locked)
+            .show(ui, |ui, _| {
+                let shown = NumberField::new(label, Bind::given(Some(value))).edit_target((st.doc.id.0, name, label)).range(lo..=hi).show(ui);
+                shown.edit.events.committed().copied().flatten().filter(|v| (*v - value).abs() > 1e-8)
+            })
+            .inner
+            .flatten()
+    };
+    if let Some(turn) = number(ui, tl!("Rotation"), p.rotation, -360., 360.) {
+        patch["rotation"] = json!(turn);
+    }
+    let x = number(ui, tl!("Center X"), p.center[0], -MAX_COORDINATE, MAX_COORDINATE);
+    let y = number(ui, tl!("Center Y"), p.center[1], -MAX_COORDINATE, MAX_COORDINATE);
+    if x.is_some() || y.is_some() {
+        patch["center"] = json!([x.unwrap_or(p.center[0]), y.unwrap_or(p.center[1])]);
+    }
+}
+
+fn properties(
+    ui: &mut egui::Ui,
+    st: &photocraft_engine::DocState,
+    path: &NamedPath,
+    subtree: &std::collections::HashSet<&str>,
+    active: bool,
+    action: &mut Option<Action>,
+) {
+    let doc = &st.doc;
     let rule = settings(path);
     let mut patch = json!({});
     let name = &path.name;
@@ -180,13 +257,25 @@ fn properties(ui: &mut egui::Ui, doc: &Document, path: &NamedPath, subtree: &std
             toggle(ui, tl!("Visible"), rule.visible, "visible", &mut patch);
             toggle(ui, tl!("Locked"), rule.locked, "locked", &mut patch);
         });
+        if let Some(preset) = photocraft_doc::live_symmetry::preset(path) {
+            geometry(ui, st, name, preset, rule.locked, &mut patch);
+            if active {
+                let message = match photocraft_engine::symmetry_cmds::ruler_positions(st, name) {
+                    Ok(count) => {
+                        crate::i18n::fmt(tl!("Branch positions  {count} / {limit}"), &[("count", &count.to_string()), ("limit", &MAX_PLACEMENTS.to_string())])
+                    }
+                    Err(err) => tl!(&err.to_string()).to_owned(),
+                };
+                Text::new(message).show(ui);
+            }
+        }
         attachment(ui, doc, &rule, &mut patch);
         let mut parents = vec![
             Entry::new(RulerParent::Auto, tl!("Automatic")),
             Entry::new(RulerParent::Independent, tl!("Independent")),
             Entry::new(RulerParent::IgnoreInherited, tl!("Ignore inherited rulers")),
         ];
-        for p in doc.paths.iter().filter(|p| is_straight(p) && !subtree.contains(p.name.as_str())) {
+        for p in doc.paths.iter().filter(|p| is_ruler(p) && !subtree.contains(p.name.as_str())) {
             parents.push(Entry::new(RulerParent::Explicit(p.name.clone()), p.name.clone()));
         }
         if let Some(parent) = picker(ui, tl!("Parent"), rule.parent.clone(), &parents)
@@ -221,7 +310,7 @@ fn painting(ui: &mut egui::Ui, doc: &Document, options: &RulerOptions, action: &
             doc.paths
                 .iter()
                 .filter(|p| {
-                    is_straight(p) && (p.symmetry.as_ref().is_some_and(|s| s.active) || matches!(&options.branch, RulerBranch::Manual(name) if *name == p.name))
+                    is_ruler(p) && (p.symmetry.as_ref().is_some_and(|s| s.active) || matches!(&options.branch, RulerBranch::Manual(name) if *name == p.name))
                 })
                 .map(|p| Entry::new(RulerBranch::Manual(p.name.clone()), p.name.clone())),
         );
@@ -288,20 +377,16 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     None => d.remove::<LayerId>(key),
                 });
             }
-            Row::new().show(ui, |ui, _| {
-                for (mode, icon, label) in [
-                    ("vertical", "symmetry_vertical", tl!("Add vertical ruler")),
-                    ("horizontal", "symmetry_horizontal", tl!("Add horizontal ruler")),
-                    ("diagonal", "symmetry_diagonal", tl!("Add diagonal ruler")),
-                ] {
-                    if IconButton::new(IconId::new(icon)).label(label).tooltip(label).enabled(can_add).show(ui).clicked() {
-                        action = Some(if entire { Action::AddDocument(mode) } else { Action::Add(mode) });
-                    }
-                }
-                if layer.is_none() {
-                    Text::new(tl!("Entire document")).show(ui);
-                }
-            });
+            // Keep the common vertical action one keystroke away. The arrow opens the
+            // same six choices as the layer menu (also available with Down).
+            let actions = super::layers_panel_ui::ruler_modes().map(|(_, mode, title)| Entry::new(mode, title));
+            let add = SplitButton::new(tl!("Add vertical ruler"), &actions).arrow_label(tl!("Add Ruler")).enabled(can_add).show(ui);
+            if let Some(mode) = add.chosen.or_else(|| add.activated.then_some("vertical")) {
+                action = Some(if entire { Action::AddDocument(mode) } else { Action::Add(mode) });
+            }
+            if layer.is_none() {
+                Text::new(tl!("Entire document")).show(ui);
+            }
             if !can_add {
                 Text::new(tl!("Disable the current symmetry before adding another ruler.")).show(ui);
             }
@@ -312,7 +397,7 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 live::show(ui, doc, layer, &mut action);
             }
             if let Some((path, subtree)) = tree::show(ui, doc, app.ui.selected_path.as_deref(), st.active_layer, &mut action) {
-                properties(ui, doc, path, &subtree, is_symmetry_of(st.symmetry.as_ref(), path), &mut action);
+                properties(ui, st, path, &subtree, is_symmetry_of(st.symmetry.as_ref(), path), &mut action);
             }
             painting(ui, doc, &st.ruler_options, &mut action);
         },

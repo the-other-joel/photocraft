@@ -136,3 +136,57 @@ fn suppressing_inheritance_keeps_local_symmetry_when_toggling_the_parent() {
     s.execute("paint.configureRuler", json!({"ruler":child,"parent":"independent"})).unwrap();
     assert_eq!(xs(s.active().unwrap(), id, 450.), [150, 450, 550]);
 }
+
+/// A complete offset wheel is reproduced by the parent, even when the input
+/// is on the virtual wheel and a spoke from the other side runs through it.
+#[test]
+fn an_offset_wheel_can_be_drawn_from_either_side_and_suspended_locally() {
+    let (mut s, id, _, child) = drawing();
+    s.execute("paint.configureRuler", json!({"ruler":child,"mode":"radial","axes":4})).unwrap();
+    let positions = |s: &Session, x: f64| {
+        let st = s.active().unwrap();
+        let p = StrokePoint::new(x, 160., 1.);
+        let sym = resolve_stroke(st, Some(id), [x, 160.]).unwrap().unwrap();
+        let mut positions: Vec<_> =
+            std::iter::once(p).chain(sym.reflected_passes(&[p]).into_iter().map(|v| v[0])).map(|p| (p.x.round() as i32, p.y.round() as i32)).collect();
+        positions.sort_unstable();
+        positions
+    };
+    let left = positions(&s, 330.);
+    assert_eq!(left, [(270, 140), (290, 180), (310, 120), (330, 160), (670, 160), (690, 120), (710, 180), (730, 140)]);
+    assert_eq!(positions(&s, 670.), left);
+    assert_eq!(super::ruler_positions(s.active().unwrap(), &child).unwrap(), left.len());
+    s.execute("paint.rulerOptions", json!({"suspend":"parents"})).unwrap();
+    assert_eq!(positions(&s, 670.), left[4..]);
+    s.execute("paint.rulerOptions", json!({"suspend":"local"})).unwrap();
+    assert_eq!(positions(&s, 670.), [(330, 160), (670, 160)]);
+}
+
+#[test]
+fn radial_parent_rotates_local_mirrors_and_shared_axes_do_not_duplicate_passes() {
+    let (mut s, id, root, child) = drawing();
+    s.execute("paint.configureRuler", json!({"ruler":root,"mode":"radial","axes":6})).unwrap();
+    let st = s.active().unwrap();
+    let guides = ruler_guides(st, Some(id));
+    assert_eq!(guides.iter().filter(|g| g.name == child && g.reflected).count(), 5);
+    let positions = resolve_stroke(st, Some(id), [315., 158.]).unwrap().unwrap();
+    assert_eq!(positions.mirror_count() + 1, 12);
+    s.execute("paint.configureRuler", json!({"ruler":child,"center":[500.,150.],"mode":"mandala","axes":6})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(super::ruler_positions(st, &child).unwrap(), 12, "a concentric 6-fold rotation is already part of the mandala");
+    assert_eq!(resolve_stroke(st, Some(id), [515., 158.]).unwrap().unwrap().mirror_count() + 1, 12);
+}
+
+#[test]
+fn largest_ruler_is_bounded_after_composing_and_removing_duplicates() {
+    let (mut s, id, _, child) = drawing();
+    s.execute("paint.configureRuler", json!({"ruler":child,"mode":"mandala","axes":32,"center":[500.,150.]})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(super::ruler_positions(st, &child).unwrap(), 64);
+    assert_eq!(resolve_stroke(st, Some(id), [530., 177.]).unwrap().unwrap().mirror_count() + 1, 64);
+    // Offset the child so the parent's reflection now creates 64 distinct extra placements.
+    s.execute("paint.configureRuler", json!({"ruler":child,"center":[300.,150.]})).unwrap();
+    let st = s.active().unwrap();
+    assert!(super::ruler_positions(st, &child).is_err());
+    assert!(resolve_stroke(st, Some(id), [330., 177.]).is_err());
+}

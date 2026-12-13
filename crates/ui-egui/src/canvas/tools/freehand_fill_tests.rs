@@ -129,3 +129,27 @@ fn fill_is_opt_in_and_its_checkbox_works_from_the_keyboard() {
     assert!(h.state().ui.tool_options.lasso_fill_on_release);
     assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Fill on release").accesskit_node().toggled(), Some(Toggled::True));
 }
+
+#[test]
+fn radial_fill_previews_the_other_quadrants_then_commits_them_in_one_step() {
+    let mut app = app();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.run("paint.setSymmetry", json!({"mode":"radial","center":[100,120],"axes":4,"owner":layer.0,"history":true})).unwrap();
+    assert!(crate::symmetry_ui::shown_guides(&app).unwrap().next().is_some());
+    let before = app.session.active().unwrap().history.past_len();
+    testing::press(&mut app, [120., 112.], Modifiers::NONE);
+    for at in [[138., 112.], [138., 128.], [120., 128.]] {
+        testing::move_to(&mut app, at, Modifiers::NONE);
+    }
+    let curve = app.canvas_tools.selection.fill_curve.as_ref().unwrap().points();
+    let mut projected = Vec::new();
+    crate::canvas::symmetry_tips::fill_outlines(&app, curve, |line| projected.push(line[0]));
+    assert_eq!(projected.len(), 3);
+    assert!(projected.iter().any(|p| (p.x - 80.).abs() < 1. && (p.y - 128.).abs() < 1.));
+    assert_eq!(alpha(&app, 70), 0.);
+    testing::release(&mut app, [120., 128.], Modifiers::NONE);
+    assert!(alpha(&app, 70) > 0.9 && alpha(&app, 130) > 0.9);
+    assert_eq!(app.session.active().unwrap().history.past_len(), before + 1);
+    app.ui.tool_options.lasso_fill_on_release = false;
+    assert!(crate::symmetry_ui::shown_guides(&app).is_none());
+}

@@ -1,10 +1,10 @@
 //! Live reflections belong to a layer. Their ruler can differ from the path
 //! selected for editing, so changing the tree selection never rebinds them.
 use craft::ui::contract::{Props as _, Show as _};
-use photocraft_doc::live_symmetry::{Placement, walk_live};
+use photocraft_doc::live_symmetry::{Placement, Step, sector_count, walk_live};
 use photocraft_doc::{Layer, LayerId, LiveRegion, LiveSymmetry, SmartSource};
 
-use super::{Action, Button, Document, Entry, LayerContent, NamedPath, Text, is_straight, json, picker, toggle};
+use super::{Action, Button, Document, Entry, LayerContent, NamedPath, Text, is_ruler, json, picker, toggle};
 
 pub(super) struct Resolved<'a> {
     settings: &'a LiveSymmetry,
@@ -38,22 +38,33 @@ pub(super) fn show(ui: &mut egui::Ui, doc: &Document, layer: &Layer, action: &mu
             tl!("Automatic").to_owned()
         };
         let mut paths = vec![Entry::new(None, automatic)];
-        paths.extend(doc.paths.iter().filter(|p| is_straight(p)).map(|p| Entry::new(Some(p.name.clone()), p.name.clone())));
+        paths.extend(doc.paths.iter().filter(|p| is_ruler(p)).map(|p| Entry::new(Some(p.name.clone()), p.name.clone())));
         if let Some(ruler) = picker(ui, tl!("Ruler"), live.ruler.clone(), &paths) {
             patch["ruler"] = json!(ruler);
         }
         toggle(ui, tl!("Inherit parent rulers"), live.inherit, "inherit", &mut patch);
         toggle(ui, tl!("Select reflections"), live.selectable, "selectable", &mut patch);
-        let (left, right) = region_labels(axis);
-        let regions = [Entry::new(LiveRegion::Entire, tl!("Entire source")), Entry::new(LiveRegion::Left, left), Entry::new(LiveRegion::Right, right)];
-        if let Some(region) = picker(ui, tl!("Source region"), live.region, &regions) {
+        let mut regions = vec![Entry::new(LiveRegion::Entire, tl!("Entire source"))];
+        if let Some(count) = axis.and_then(sector_count) {
+            let label = if axis.and_then(|p| p.symmetry.as_ref()?.preset.as_deref()) == Some("dual") { tl!("Quadrant {index}") } else { tl!("Sector {index}") };
+            regions.extend((1..=count).map(|n| Entry::new(LiveRegion::Sector(n), crate::i18n::fmt(label, &[("index", &n.to_string())]))));
+        } else if axis.is_some() {
+            let (left, right) = region_labels(axis);
+            regions.push(Entry::new(LiveRegion::Left, left));
+            regions.push(Entry::new(LiveRegion::Right, right));
+        }
+        let current = if regions.iter().any(|r| r.value() == Some(&live.region)) { live.region } else { LiveRegion::Entire };
+        if let Some(region) = picker(ui, tl!("Source region"), current, &regions) {
             patch["region"] = json!(region);
+        }
+        if matches!(current, LiveRegion::Sector(_)) {
+            Text::new(tl!("Numbered clockwise from the first spoke.")).show(ui);
         }
         if let Some(err) = error {
             Text::new(tl!(&err).to_owned()).show(ui);
         } else if placements.is_empty() {
             let tip = if paths.len() == 1 {
-                tl!("Use the buttons above to add a straight ruler.")
+                tl!("Add a ruler to start live symmetry.")
             } else {
                 tl!("Choose an active ruler. A live folder already reflects its contents across its own rulers.")
             };
@@ -63,7 +74,7 @@ pub(super) fn show(ui: &mut egui::Ui, doc: &Document, layer: &Layer, action: &mu
         } else {
             let count = (placements.len() - 1).to_string();
             Text::new(crate::i18n::fmt(tl!("Live reflections of {layer} ({count})"), &[("count", &count), ("layer", &layer.name)])).show(ui);
-            if live.region == LiveRegion::Entire {
+            if current == LiveRegion::Entire {
                 convert(ui, doc, layer, &placements, action);
             } else {
                 Text::new(tl!("Choose Entire source to convert reflections to layers.")).show(ui);
@@ -99,11 +110,17 @@ fn region_labels(path: Option<&NamedPath>) -> (&'static str, &'static str) {
 /// separating one copy or moving a ruler can change the order of the others.
 fn convert(ui: &mut egui::Ui, doc: &Document, layer: &Layer, placements: &[Placement], action: &mut Option<Action>) {
     let key = egui::Id::unique(("live-reflection", doc.id.0, layer.id.0));
-    let selected = ui.data(|d| d.get_temp::<Vec<String>>(key)).unwrap_or_default();
+    let selected = ui.data(|d| d.get_temp::<Vec<Step>>(key)).unwrap_or_default();
     let mut index = placements.iter().position(|p| p.key == selected).unwrap_or_default();
     if placements.len() > 2 {
         let mut entries = vec![Entry::new(0, tl!("All reflections"))];
-        entries.extend(placements.iter().enumerate().skip(1).map(|(i, p)| Entry::new(i, format!("{i} · {}", p.key.join(" → ")))));
+        entries.extend(
+            placements
+                .iter()
+                .enumerate()
+                .skip(1)
+                .map(|(i, p)| Entry::new(i, format!("{i} · {}", p.key.iter().map(Step::label).collect::<Vec<_>>().join(" → ")))),
+        );
         if let Some(next) = picker(ui, tl!("Convert"), index, &entries) {
             index = next;
         }

@@ -22,7 +22,7 @@ pub(super) fn configure_spec() -> CommandSpec {
         label: "Live Symmetry",
         menu: &[],
         shortcut: None,
-        params: r#"{"layer":id?,"enabled":bool?,"ruler":name|null?,"inherit":bool?,"selectable":bool?,"region":"entire|left|right"?} Set live folder or Smart Object reflections. Omit settings to inspect. A null ruler selects automatically. The response lists source-first document transforms."#,
+        params: r#"{"layer":id?,"enabled":bool?,"ruler":name|null?,"inherit":bool?,"selectable":bool?,"region":"entire|left|right"|{"sector":n}?} Set live folder or Smart Object reflections. A quadrant or sector is numbered clockwise from 1. Omit settings to inspect. A null ruler selects automatically. The response lists source-first document transforms."#,
         run: configure,
         enabled: open,
         journal: true,
@@ -87,9 +87,9 @@ fn configure(s: &mut Session, p: &Value) -> Result<Value> {
         let choice = if v.is_null() {
             None
         } else {
-            let name = v.as_str().ok_or_else(|| bad("Select a straight ruler or Automatic"))?;
-            if !doc.paths.iter().any(|p| p.name == name && live_symmetry::straight(p)) {
-                return Err(bad("Select an existing straight ruler"));
+            let name = v.as_str().ok_or_else(|| bad("Select a ruler or Automatic"))?;
+            if !doc.paths.iter().any(|p| p.name == name && live_symmetry::is_ruler(p)) {
+                return Err(bad("Select an existing ruler"));
             }
             Some(name.to_owned())
         };
@@ -99,10 +99,11 @@ fn configure(s: &mut Session, p: &Value) -> Result<Value> {
         options.ruler = choice;
     }
     if let Some(region) = p.get("region") {
-        options.region = serde_json::from_value(region.clone()).map_err(|_| bad("Choose entire, left or right"))?;
+        options.region = serde_json::from_value(region.clone()).map_err(|_| bad("Choose entire, left, right or a numbered sector"))?;
     }
     options.inherit = flag(p, "inherit", options.inherit)?;
     options.selectable = flag(p, "selectable", options.selectable)?;
+    let requested = p.get("region").map(|_| options.region);
     let next = flag(p, "enabled", true)?.then_some(options);
     if next == layer.live_symmetry {
         return describe(doc, id);
@@ -112,6 +113,14 @@ fn configure(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.edit("Live Symmetry", |doc, _| {
         doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.live_symmetry = next;
+        if let Some(region) = requested {
+            let maps = live_symmetry::placements(doc, id).map_err(EngineError::Other)?;
+            if maps.first().is_some_and(|m| m.region != region) || (matches!(region, LiveRegion::Sector(_)) && maps.is_empty()) {
+                return Err(bad("Choose a valid source region for the active live ruler"));
+            }
+        } else {
+            live_symmetry::reset_invalid_regions(doc);
+        }
         describe(doc, id)
     })
 }
@@ -129,14 +138,14 @@ pub fn instance_map(doc: &Document, id: LayerId, index: usize) -> Result<Placeme
 /// the moved subtree is itself carried along and therefore cancels out.
 pub fn source_transform(doc: &Document, id: LayerId, placement: &Placement, change: Affine) -> Result<Affine> {
     let mut fixed = Affine::IDENTITY;
-    for name in &placement.key {
-        let p = doc.paths.iter().find(|p| p.name == *name).ok_or_else(|| bad("The reflection's ruler is missing"))?;
+    for step in &placement.key {
+        let p = doc.paths.iter().find(|p| p.name == step.name()).ok_or_else(|| bad("The reflection's ruler is missing"))?;
         if let Some(owner) = p.symmetry.as_ref().and_then(|s| s.ruler.as_ref()).and_then(|r| r.owner)
             && std::iter::successors(Some(owner), |&i| doc.layers.index().parent(i)).take(photocraft_doc::MAX_GROUP_DEPTH + 1).any(|i| i == id)
         {
             continue;
         }
-        fixed = live_symmetry::ruler_map(p).ok_or_else(|| bad("Invalid reflection axis"))?.mul(&fixed);
+        fixed = step.transform(p).ok_or_else(|| bad("Invalid reflection axis"))?.mul(&fixed);
     }
     let inv = fixed.inverse().ok_or_else(|| bad("Invalid reflection"))?;
     Ok(inv.mul(&change).mul(&fixed))
@@ -184,7 +193,7 @@ fn independent(layer: &mut Layer) -> Result<()> {
 
 // After removing a live wrapper its children may start inheriting its
 // rulers. Mark the already separated placements on the inner bindings too.
-fn preserve_inner_copies(doc: &mut Document, root: LayerId, outer: &[String]) -> Result<()> {
+fn preserve_inner_copies(doc: &mut Document, root: LayerId, outer: &[live_symmetry::Step]) -> Result<()> {
     if !doc.layer(root).is_some_and(Layer::is_group) {
         return Ok(());
     }

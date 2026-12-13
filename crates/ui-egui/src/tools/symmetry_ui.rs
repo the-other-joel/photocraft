@@ -1,11 +1,12 @@
 //! Painting symmetry on the framework: the menu, the Radial and Mandala Segment Count dialogs, the guides, the
 //! transform session and its tool.
 use crate::{PhotocraftApp, state::Tool};
-use craft::behavior::kurbo::{Point, Size};
+use craft::behavior::kurbo::{BezPath, Circle, Line, Point, Rect, Shape as _, Size};
 use craft::draw::ui::symmetry::{
     Symmetry, SymmetryChoice, SymmetryCommand, SymmetryEvent, SymmetryHandles, SymmetryMenu, SymmetryMode as FwMode, SymmetryOverlay, SymmetryPathRow,
     SymmetryTool, SymmetryTransform, SymmetryWords,
 };
+use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::DialogId;
 use craft::ui::display::{Divider, Shade, Text};
@@ -73,11 +74,17 @@ fn mode_from_framework(mode: FwMode) -> Option<SymmetryMode> {
 }
 
 fn to_framework(p: PresetSymmetry) -> Option<Symmetry> {
-    Symmetry::new(mode_to_framework(p.mode), Point::new(p.center[0], p.center[1]), p.rotation)?.with_count(p.axes)
+    // The framework limits its spoke rendering to the old dialog ranges. Handles
+    // only use the first spoke and preserve the count through moves and turns.
+    let mut axis = Symmetry::new(mode_to_framework(p.mode), Point::new(p.center[0], p.center[1]), p.rotation)?;
+    if p.has_axes() {
+        axis.count = p.axes;
+    }
+    Some(axis)
 }
 
 fn from_framework(s: Symmetry) -> Option<PresetSymmetry> {
-    PresetSymmetry::new(mode_from_framework(s.mode)?, [s.center.x, s.center.y], s.rotation)?.with_axes(s.count)
+    PresetSymmetry::new(mode_from_framework(s.mode)?, [s.center.x, s.center.y], s.rotation)?.with_ruler_axes(s.count)
 }
 
 /// `paint.setSymmetry` params that recreate `p` exactly, with Radial's and Mandala's segment count.
@@ -101,15 +108,19 @@ pub(crate) fn supports_symmetry(tool: Tool) -> bool {
     matches!(tool, Tool::Brush | Tool::Pencil | Tool::Eraser)
 }
 
+pub(crate) fn shows_guides(app: &PhotocraftApp) -> bool {
+    supports_symmetry(app.ui.tool) || app.ui.tool == Tool::Lasso && app.ui.tool_options.lasso_fill_on_release
+}
+
 /// Whether symmetry owns this path's visibility, including while its guides are hidden.
 pub(crate) fn has_ruler_guide(app: &PhotocraftApp, path: &photocraft_doc::NamedPath) -> bool {
     let Some(st) = app.session.active() else { return false };
     // The ruler panel shares the Paths selection. It may still point to an
     // inactive or out-of-scope ruler, which must not leak a second raw path.
     if path.symmetry.as_ref().is_some_and(|s| s.ruler.is_some()) {
-        return supports_symmetry(app.ui.tool) || layer_preview::active(app);
+        return shows_guides(app) || layer_preview::active(app);
     }
-    supports_symmetry(app.ui.tool)
+    shows_guides(app)
         && st.symmetry.as_ref().is_some_and(|sym| sym.bound_path().is_some())
         && photocraft_engine::symmetry_cmds::is_symmetry_of(st.symmetry.as_ref(), path)
 }
@@ -134,7 +145,7 @@ pub(crate) fn can_edit(app: &PhotocraftApp) -> bool {
 
 /// The Paths menu may target a different ruler from the current selection.
 pub(crate) fn can_transform_path(app: &PhotocraftApp, target: Option<&str>) -> bool {
-    supports_symmetry(app.ui.tool)
+    shows_guides(app)
         && can_edit(app)
         && app.session.active().is_some_and(|st| {
             st.symmetry.is_some()
@@ -229,10 +240,45 @@ fn handle_map(t: &Transform, p: PresetSymmetry) -> Option<photocraft_geom::Affin
     })
 }
 
+/// A field scrub previews a document revision, never the next document or edit.
+#[derive(Clone)]
+struct SegmentPreview {
+    revision: u64,
+    name: String,
+    axes: u8,
+}
+
+fn preview_id(st: &photocraft_engine::DocState) -> egui::Id {
+    egui::Id::unique(("ruler-segment-count", st.doc.id.0))
+}
+
+pub(crate) fn preview_segments(ctx: &egui::Context, st: &photocraft_engine::DocState, name: &str, axes: Option<u8>) {
+    ctx.data_mut(|d| match axes {
+        Some(axes) => {
+            d.insert_temp(preview_id(st), SegmentPreview { revision: st.revision, name: name.to_owned(), axes });
+        }
+        None => d.remove::<SegmentPreview>(preview_id(st)),
+    });
+    ctx.request_repaint();
+}
+
+fn scrub(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> Option<SegmentPreview> {
+    let pending = app.ctx().data(|d| d.get_temp::<SegmentPreview>(preview_id(st)))?;
+    if pending.revision == st.revision && app.ctx().input(|i| i.focused && i.pointer.primary_down()) {
+        Some(pending)
+    } else {
+        app.ctx().data_mut(|d| d.remove::<SegmentPreview>(preview_id(st)));
+        None
+    }
+}
+
 /// Read the pending movement from either ruler control, without committing the session.
 pub(crate) fn pending_ruler(app: &PhotocraftApp, idx: usize) -> Option<(String, serde_json::Value)> {
     if app.session.active_index() != Some(idx) {
         return None;
+    }
+    if let Some(pending) = scrub(app, app.session.active()?) {
+        return Some((pending.name, json!({"axes":pending.axes})));
     }
     let bound = || app.session.active()?.symmetry.as_ref()?.bound_path();
     if let Some(t) = &app.ui.symmetry_transform {
@@ -394,20 +440,15 @@ pub(crate) fn pick(app: &mut PhotocraftApp, ctx: &egui::Context, command: Symmet
         // A chosen type is placed as a New Symmetry Path state and opens in the transform box at once; Enter and
         // Escape both leave it where it was placed (#17381).
         SymmetryCommand::Mode(m) => match mode_from_framework(m) {
-            Some(mode) if mode.axes_range().is_some() => {
-                open_segments(app, mode);
-                return;
-            }
-            Some(mode @ (SymmetryMode::Horizontal | SymmetryMode::Vertical | SymmetryMode::Diagonal)) => {
+            Some(mode) => {
                 // A type change during initial placement replaces that single preset. Once
                 // placed, keep the existing axes, including the owner's enclosing folders.
                 let owner = app.session.active().and_then(|st| st.active_layer);
                 let add = app.session.active().is_some_and(|st| {
                     matches!(st.symmetry, Some(PaintingSymmetry::Rulers(_))) || (!placing && photocraft_engine::symmetry_cmds::can_extend_rulers(st))
                 });
-                place_ruler(app, mode.id(), owner, add)
+                choose_ruler(app, mode, owner, add, false)
             }
-            Some(mode) => place(app, json!({"mode": mode.id()})),
             None => return,
         },
         SymmetryCommand::FromPath(key) => app.run("paint.symmetryFromPath", json!({"name": key})),
@@ -428,8 +469,20 @@ pub(crate) fn pick(app: &mut PhotocraftApp, ctx: &egui::Context, command: Symmet
 /// The butterfly, Layers and Symmetry Rulers all target the newly created axis.
 /// An explicit document ruler has no owner and never inherits a folder axis.
 pub(crate) fn place_ruler(app: &mut PhotocraftApp, mode: &str, owner: Option<LayerId>, add: bool) -> Result<serde_json::Value, String> {
+    let mode = SymmetryMode::from_id(mode).ok_or_else(|| tl!("Choose a ruler type.").to_owned())?;
+    choose_ruler(app, mode, owner, add, true)
+}
+
+fn choose_ruler(app: &mut PhotocraftApp, mode: SymmetryMode, owner: Option<LayerId>, add: bool, extended: bool) -> Result<serde_json::Value, String> {
     let parent = if owner.is_some() { "auto" } else { "independent" };
-    place(app, json!({"mode":mode,"owner":owner.map(|id| id.0),"parent":parent,"add":add}))
+    let params = json!({"mode":mode.id(),"owner":owner.map(|id| id.0),"parent":parent,"add":add});
+    let range = if extended { mode.ruler_axes_range() } else { mode.axes_range() };
+    if let Some(range) = range {
+        open_segments(app, mode, range, params);
+        Ok(serde_json::Value::Null)
+    } else {
+        place(app, params)
+    }
 }
 
 /// Places a chosen type (`paint.setSymmetry` params without `history`) as a New Symmetry Path state and opens it in
@@ -460,30 +513,35 @@ pub(crate) fn owns_segments(key: &str) -> bool {
     matches!(key, RADIAL_DIALOG | MANDALA_DIALOG)
 }
 
-/// Opens the Radial Symmetry or Mandala Symmetry dialog: one "Segment Count:" row, a whole-number field over a
-/// slider, Radial 2 to 12 and Mandala 3 to 10. It opens at the mode's default every time (Radial 5, Mandala 3), as
-/// the reference application does: the count is not remembered. A typed count past the range becomes the closest end
-/// with the range alert. OK sets the symmetry with that count; Cancel and Escape change nothing. `None` for a straight
-/// mode, which has no count.
-pub(crate) fn open_segments(app: &mut PhotocraftApp, mode: SymmetryMode) -> Option<DialogId> {
-    let range = mode.axes_range()?;
+/// The butterfly retains the standard preset ranges. Explicit ruler creation
+/// in Layers and Symmetry Rulers offers the full document range.
+fn open_segments(app: &mut PhotocraftApp, mode: SymmetryMode, range: std::ops::RangeInclusive<u8>, params: serde_json::Value) -> DialogId {
     let (key, title) = match mode {
         SymmetryMode::Radial => (RADIAL_DIALOG, tl!("Radial Symmetry")),
         _ => (MANDALA_DIALOG, tl!("Mandala Symmetry")),
     };
     let (low, high, default) = (f64::from(*range.start()), f64::from(*range.end()), f64::from(mode.default_axes()));
-    Some(crate::dialogs::params::open_param_unsaved(app, key, DialogFields::new(), json!({"mode": mode.id()}), move |fields: &mut DialogFields| {
-        let row = Param::new(SEGMENTS, tl!("Segment Count:"), ParamKind::range(low, high, default, SliderScale::Linear)).decimals(0).opens_with(default);
+    let captured = json!({"document":app.session.active().map(|st| st.doc.id.0),"params":params});
+    crate::dialogs::params::open_param_unsaved(app, key, DialogFields::new(), captured, move |fields: &mut DialogFields| {
+        let row = Param::new(SEGMENTS, tl!("Segment Count:"), ParamKind::range(low, high, default, SliderScale::Linear))
+            .decimals(0)
+            .opens_with(default)
+            .tooltip(tl!("Use the Symmetry Rulers panel to edit up to 32 segments."));
         ParamDialog::command(key, title, vec![row]).values(Bind::bound(fields)).layout(ParamLayout::Stacked)
-    }))
+    })
 }
 
 /// OK in a Segment Count dialog: places the dialog's mode with the count, as a chosen straight type is placed; an
 /// engine refusal goes to the status line.
 pub(crate) fn run_segments(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let mode = crate::dialogs::params::captured(app, &result.key).get("mode").cloned().unwrap_or(serde_json::Value::Null);
-    let count = result.fields.int(SEGMENTS);
-    let outcome = place(app, json!({"mode": mode, "axes": count}));
+    let mut captured = crate::dialogs::params::captured(app, &result.key);
+    let outcome = if captured["document"].as_u64().is_some_and(|id| app.session.active().is_some_and(|st| st.doc.id.0 == id)) {
+        let mut params = captured["params"].take();
+        params["axes"] = json!(result.fields.int(SEGMENTS));
+        place(app, params)
+    } else {
+        Err(tl!("Return to the original document to add this ruler.").to_owned())
+    };
     crate::dialogs::alerts::report(app, outcome);
 }
 
@@ -507,7 +565,15 @@ pub fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rec
     if let Some(mut preview) = session {
         // An open session shows its axis and handles even while Hide Symmetry is on: the overlay draws the handles the
         // drag moves. Once it ends, the hidden axis stays hidden.
-        SymmetryOverlay::new(words.group.clone(), &preview, page).editing(true).show_at(ui, at);
+        if preview.mode.count_range().is_some() {
+            let mut lines = guide_paths(preview, page, view);
+            let side = view.doc_len(Env::of(ui).tokens.tokens().size.handle.md);
+            lines.push(Rect::from_center_size(preview.center, Size::new(side, side)).to_path(0.0));
+            lines.push(Circle::new(preview.rotation_handle(page, 0.35), side * 0.5).to_path(0.01));
+            SelectionOutline::solid(words.group.clone(), &lines).show_at(ui, at);
+        } else {
+            SymmetryOverlay::new(words.group.clone(), &preview, page).editing(true).show_at(ui, at);
+        }
         let out = SymmetryHandles::new(words.center.clone(), Bind::bound(&mut preview), page).session().show_at(ui, at);
         if let Some(t) = &mut app.ui.symmetry_transform {
             for event in out.edit.events.iter() {
@@ -523,23 +589,36 @@ pub fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rec
         let mut reflections = Vec::new();
         for (name, guide) in guides {
             if guide.reflected {
-                // Clip to the visible region before generating screen-space dashes, even at high zoom.
-                use craft::behavior::geometry::geom::clip_segment;
-                use craft::behavior::kurbo::{Line, Shape as _};
-                for line in guide.axis.segments(page) {
-                    if let Some((a, b)) = clip_segment(line.p0, line.p1, view.visible()) {
-                        reflections.push(Line::new(a, b).to_path(0.0));
-                    }
-                }
+                reflections.extend(guide_paths(guide.axis, page, view));
                 continue;
             }
             let label = name.map_or_else(|| words.group.clone(), |name| format!("{} – {name}", words.group.as_str()).into());
-            SymmetryOverlay::new(label, &guide.axis, page).show_at(ui, at);
+            if guide.axis.mode.count_range().is_some() {
+                let lines = guide_paths(guide.axis, page, view);
+                SelectionOutline::solid(label, &lines).show_at(ui, at);
+            } else {
+                SymmetryOverlay::new(label, &guide.axis, page).show_at(ui, at);
+            }
         }
         if !reflections.is_empty() {
             craft::ui::canvas_controls::SelectionOutline::dashed(tl!("Reflected ruler guides"), &reflections).show_at(ui, at);
         }
     }
+}
+
+/// Show radial rays and both halves of every Mandala mirror. The engine's
+/// segments include every sector boundary, even above the preset dialog range.
+/// Clip before generating screen-space dashes, including at extreme zoom.
+fn guide_paths(axis: Symmetry, page: Size, view: &craft::behavior::CanvasView) -> Vec<BezPath> {
+    use craft::behavior::geometry::geom::clip_segment;
+    let Some(p) = from_framework(axis) else { return Vec::new() };
+    p.segments([page.width, page.height])
+        .into_iter()
+        .filter_map(|[[x, y], [u, v]]| {
+            let (a, b) = clip_segment(Point::new(x, y), Point::new(u, v), view.visible())?;
+            Some(Line::new(a, b).to_path(0.0))
+        })
+        .collect()
 }
 
 pub(crate) struct ShownGuide {
@@ -549,7 +628,7 @@ pub(crate) struct ShownGuide {
 
 /// The box draws its own moving guide. Keep the other rulers visible unless Hide Symmetry is on.
 pub(crate) fn shown_guides(app: &PhotocraftApp) -> Option<impl Iterator<Item = (Option<String>, ShownGuide)>> {
-    if !(supports_symmetry(app.ui.tool) || layer_preview::active(app)) || axis_hidden(app) {
+    if !(shows_guides(app) || layer_preview::active(app)) || axis_hidden(app) {
         return None;
     }
     let st = app.session.active()?;
@@ -557,13 +636,20 @@ pub(crate) fn shown_guides(app: &PhotocraftApp) -> Option<impl Iterator<Item = (
     let guides = match st.symmetry.as_ref()? {
         PaintingSymmetry::Path(_) => return None,
         PaintingSymmetry::Preset(_, _) if in_box(app) => return None,
-        PaintingSymmetry::Preset(p, name) if name.is_none() || matches!(p.mode, SymmetryMode::Dual | SymmetryMode::Mandala | SymmetryMode::Radial) => {
+        PaintingSymmetry::Preset(p, None) => {
             vec![(None, ShownGuide { axis: to_framework(*p)?, reflected: false })]
         }
         _ => {
             let moving = editing
                 .zip(app.ui.transform.as_ref())
-                .and_then(|(name, t)| photocraft_engine::symmetry_cmds::preview_ruler_edit(st, name, t.rect_array(), t.quad_array()));
+                .and_then(|(name, t)| photocraft_engine::symmetry_cmds::preview_ruler_edit(st, name, t.rect_array(), t.quad_array()))
+                .or_else(|| {
+                    scrub(app, st).map(|pending| {
+                        photocraft_engine::symmetry_cmds::ruler_guides_with(st, st.active_layer, |name, p| {
+                            if name == pending.name { p.with_ruler_axes(pending.axes).unwrap_or(p) } else { p }
+                        })
+                    })
+                });
             moving
                 .unwrap_or_else(|| layer_preview::guides(app, st))
                 .into_iter()

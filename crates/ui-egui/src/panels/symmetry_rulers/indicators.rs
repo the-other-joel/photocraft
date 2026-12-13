@@ -8,7 +8,7 @@ use egui::{Response, Vec2};
 use photocraft_doc::{Document, LayerId, NamedPath, RulerScope, live_symmetry};
 use std::collections::HashMap;
 
-use super::{Action, PhotocraftApp, apply, is_straight, json, live, report};
+use super::{Action, PhotocraftApp, apply, is_ruler, json, live, report};
 
 const ATTACHED: &str = "ruler";
 const MIRROR: &str = "painting_symmetry";
@@ -101,7 +101,7 @@ pub(in crate::panels) struct Indicators<'a>(HashMap<LayerId, Vec<&'a NamedPath>>
 impl<'a> Indicators<'a> {
     pub(in crate::panels) fn new(doc: &'a Document) -> Option<Self> {
         let mut owners = HashMap::<LayerId, Vec<&NamedPath>>::new();
-        for path in doc.paths.iter().filter(|p| is_straight(p)) {
+        for path in doc.paths.iter().filter(|p| is_ruler(p)) {
             if let Some(owner) = path.symmetry.as_ref().and_then(|s| s.ruler.as_ref()).and_then(|r| r.owner) {
                 owners.entry(owner).or_default().push(path);
             }
@@ -152,6 +152,13 @@ impl<'a> Indicators<'a> {
         }
         let state = if path.is_some_and(|p| p.symmetry.as_ref().is_some_and(|s| s.active)) { tl!("Active") } else { tl!("Inactive") };
         let mut tip = format!("{label}\n{state}");
+        if let Some(preset) = path.and_then(live_symmetry::preset) {
+            tip.push_str(" · ");
+            tip.push_str(super::mode_name(preset.mode));
+            if preset.has_axes() {
+                tip.push_str(&format!(" × {}", preset.axes));
+            }
+        }
         if let Some(err) = live.as_ref().and_then(|v| v.error.as_deref()) {
             tip.push('\n');
             tip.push_str(tl!(err));

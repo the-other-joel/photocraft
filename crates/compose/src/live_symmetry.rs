@@ -2,8 +2,8 @@
 //! requested tile: the layer's original pixels may be entirely outside the current viewport.
 use super::content::unmasked_with;
 use super::{Buffer, BufferAlloc, Ctx, Document, Layer, Rect, psblend};
-use photocraft_doc::LayerId;
 use photocraft_doc::live_symmetry::{Placement, placements};
+use photocraft_doc::{LayerId, LiveRegion};
 use photocraft_geom::{Affine, Point};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -42,7 +42,7 @@ impl<'a> LiveCopies<'a> {
             layer.id.hash(h);
             p.map.m.map(f64::to_bits).hash(h);
             p.axis.map(|line| line.map(f64::to_bits)).hash(h);
-            std::mem::discriminant(&p.region).hash(h);
+            p.region.hash(h);
             p.key.hash(h);
         }
         if let Some(children) = layer.children() {
@@ -88,7 +88,7 @@ pub fn live_stroke_damage(doc: &Document, layer: LayerId, mut damage: Rect) -> O
 fn footprint(tile: Rect, transform: Affine, copy: Option<&Placement>) -> Rect {
     let (x, y, u, v) = (tile.x0, tile.y0, tile.x1 - 1, tile.y1 - 1);
     let corners = [(x, y), (u, y), (x, v), (u, v)].map(|(x, y)| transform.apply(center(x, y)));
-    if copy.is_some_and(|c| !corners.iter().any(|p| c.includes(*p))) {
+    if copy.is_some_and(|c| !c.may_intersect(corners)) {
         return Rect::EMPTY;
     }
     let bound = |v: f64| (v as i32).clamp(i32::MIN / 4, i32::MAX / 4);
@@ -137,6 +137,12 @@ fn sample(buf: &Buffer, p: Point, original: &Placement) -> [f32; 4] {
             weight += w;
         }
     }
+    // Near the hub of a very thin sector none of the four pixel centers
+    // may lie inside the wedge, even though the requested point does.
+    // The pixel containing this point then supplies its own source color.
+    if weight == 0. && matches!(original.region, LiveRegion::Sector(_)) {
+        return buf.get(x.round() as i32, y.round() as i32);
+    }
     let a = out[3];
     if a <= 0. || weight <= 0. {
         return [0.; 4];
@@ -157,6 +163,13 @@ pub(super) fn render_with<A: BufferAlloc>(layer: &Layer, rect: Rect, copies: &[P
             }
         }
     }
+    // The original is topmost. Opaque source tiles already have their
+    // final result. Many small repeated Smart Objects also leave most
+    // inverse tiles entirely outside their allocated cache.
+    if dst.px.iter().all(|pixel| pixel[3] >= 1.) {
+        return Ok(Some(dst));
+    }
+    let sparse = layer.surface().filter(|s| s.format().alpha && s.default_pixel().last() == Some(&0.));
     // Most requests are already tiles. Cap a full-frame effect or thumbnail request before
     // rotating its bounds (a single long, thin band might otherwise expand to a huge square).
     // Leave space for nested rotated tiles to avoid re-splitting them at each live folder.
@@ -167,7 +180,7 @@ pub(super) fn render_with<A: BufferAlloc>(layer: &Layer, rect: Rect, copies: &[P
             for x0 in (rect.x0..rect.x1).step_by(SIDE) {
                 let tile = Rect::from_xywh(x0, y0, SIDE as u32, SIDE as u32).intersect(&rect);
                 let src = footprint(tile, inverse, Some(copy));
-                if src.is_empty() {
+                if src.is_empty() || sparse.is_some_and(|s| !s.has_tiles_in(src)) {
                     continue;
                 }
                 let Some(buf) = unmasked_with(layer, src, cx, alloc)? else { continue };
