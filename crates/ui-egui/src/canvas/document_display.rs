@@ -444,6 +444,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             app.tip_cell = None;
             let response = tools::run(app, ui, host, &input, body_shown);
             if primary && app.session.active_index() == Some(idx) {
+                super::drawing::show(ui, app, &space.view);
                 super::symmetry_tips::show(ui, app, &space.view, response.cursor.as_ref());
             }
             crate::tools::brush_feedback::show_tip_cell(ui, app, body.rect, response.cursor.as_ref());

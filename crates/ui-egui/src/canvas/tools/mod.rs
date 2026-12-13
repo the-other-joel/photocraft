@@ -53,6 +53,8 @@ enum GesturePick {
     Transform,
     /// The open symmetry session's tool.
     Symmetry,
+    /// The active drawing ruler's transform handles.
+    Drawing,
     /// The selected family's tool.
     Selected,
 }
@@ -84,6 +86,7 @@ pub(crate) struct CanvasTools {
     gesture_pick: GesturePick,
     /// Brush, pencil, eraser, bucket and the other painting tools.
     pub(crate) paint: super::paint_tool::PaintState,
+    pub(super) drawing: Option<super::drawing::Edit>,
     /// The Eyedropper, also the Alt stand-in of the painting tools that sample.
     pub(crate) eyedropper: super::eyedropper_tool::EyedropperState,
     /// Pen, Freeform, Curvature, Path Selection and the shape tools.
@@ -132,6 +135,7 @@ impl Default for CanvasTools {
             dialog: Default::default(),
             gesture_pick: GesturePick::Selected,
             paint: Default::default(),
+            drawing: None,
             eyedropper: Default::default(),
             vector: Default::default(),
             type_tool: Default::default(),
@@ -561,6 +565,32 @@ pub(crate) struct BodyShown {
     pub(crate) transform_picture: Vec<egui::Shape>,
 }
 
+impl GesturePick {
+    /// Keep a gesture with the tool that began it, including if a new
+    /// transform, guide adjustment or dialog opens between pointer samples.
+    fn begin(&mut self, in_gesture: bool, dialog: bool, transform: bool, symmetry: bool, drawing: bool) {
+        if !in_gesture {
+            *self = match (dialog, transform, symmetry, drawing) {
+                (true, _, _, _) => Self::Dialog,
+                (_, true, _, _) => Self::Transform,
+                (_, _, true, _) => Self::Symmetry,
+                (_, _, _, true) => Self::Drawing,
+                _ => Self::Selected,
+            };
+        }
+    }
+}
+
+impl CanvasTools {
+    fn adjusting_ruler(&mut self, app: &PhotocraftApp, host: CanvasHost, in_gesture: bool) -> bool {
+        let here = host.is_primary(app) && app.session.active_index() == Some(host.idx);
+        if !in_gesture && here && self.drawing.as_ref().is_some_and(|edit| !edit.valid(app)) {
+            self.drawing = None;
+        }
+        (here || in_gesture) && self.drawing.is_some()
+    }
+}
+
 /// Borrows a family tool as the host's `dyn`.
 fn dynamic<'x>(tool: &'x mut FamilyTool<'_>) -> DynTool<'x> {
     &mut **tool
@@ -584,6 +614,7 @@ fn with_rig<R>(
     let primary = host.is_primary(app);
     let scale_ruler = crate::analysis::canvas::scale_ruler_on(app, host);
     let in_gesture = ToolHost::in_gesture(ctx, host.canvas_id());
+    let adjusting_ruler = tools.adjusting_ruler(app, host, in_gesture);
     // The one Zoom tool keeps the press of the canvas it began on, and its pass advances that press; another
     // canvas (an Arrange tile beside it) runs no Zoom tool until the press ends, or it would take the press's view.
     let zoom_elsewhere = tools.gesture_on.is_some_and(|(_, on)| on != host && ToolHost::in_gesture(ctx, on.canvas_id()));
@@ -661,14 +692,8 @@ fn with_rig<R>(
             });
         let transform_picked = !dialog_picked && transform.is_some() && may(GesturePick::Transform);
         let symmetry_picked = !dialog_picked && !transform_picked && symmetry.is_some() && may(GesturePick::Symmetry);
-        if !in_gesture {
-            *gesture_pick = match (dialog_picked, transform_picked, symmetry_picked) {
-                (true, _, _) => GesturePick::Dialog,
-                (_, true, _) => GesturePick::Transform,
-                (_, _, true) => GesturePick::Symmetry,
-                _ => GesturePick::Selected,
-            };
-        }
+        let drawing_picked = adjusting_ruler && !scale_ruler && !dialog_picked && !transform_picked && !symmetry_picked && may(GesturePick::Drawing);
+        gesture_pick.begin(in_gesture, dialog_picked, transform_picked, symmetry_picked, drawing_picked);
         let selected: DynTool<'_> = 'select: {
             if dialog_picked && let Some(picked) = boxed.as_mut() {
                 break 'select dynamic(picked);
@@ -678,6 +703,9 @@ fn with_rig<R>(
             }
             if symmetry_picked && let Some(t) = symmetry.as_mut() {
                 break 'select t as &mut dyn CanvasTool;
+            }
+            if drawing_picked && let Some(edit) = tools.drawing.as_mut() {
+                break 'select edit as &mut dyn CanvasTool;
             }
             match fam {
                 Family::Hand => hand as &mut dyn CanvasTool,
@@ -719,12 +747,14 @@ fn with_rig<R>(
             }
         };
         if command_wanted
+            && !drawing_picked
             && !dialog_picked
             && let Some(state) = mover.take()
         {
             command_t = Some(move_tool::tool(&scope, state, host, rotate_view, move_snap.as_ref()));
         }
         if alt_wanted
+            && !drawing_picked
             && !dialog_picked
             && let Some(state) = eyedropper.take()
         {
@@ -743,14 +773,14 @@ fn with_rig<R>(
             scope: &scope,
             inner: selected,
             tool,
-            dialog: dialog_picked || scale_ruler,
-            selected_canvas: primary && !(dialog_picked || scale_ruler || transform_picked || symmetry_picked),
+            dialog: dialog_picked || scale_ruler || drawing_picked,
+            selected_canvas: primary && !(dialog_picked || scale_ruler || transform_picked || symmetry_picked || drawing_picked),
             outline_open,
             alt_stand_in,
             command_yields,
             rotate_view_stand_in,
             perspective_stand_in,
-            own_tool: !dialog_picked && !transform_picked && !symmetry_picked,
+            own_tool: !dialog_picked && !transform_picked && !symmetry_picked && !drawing_picked,
         };
         let mut tool_host = ToolHost::new().momentary(momentary);
         if let Some(mover) = command_t.as_mut() {
@@ -778,6 +808,7 @@ fn with_rig<R>(
     if let Some(events) = symmetry_events {
         crate::symmetry_ui::finish_tool(app, events);
     }
+    super::drawing::finish_tool(app, &mut tools.drawing);
     if let Some(pass) = crop_pass {
         let output = CropToolPass::finish(pass);
         if let Some(tool) = crop_tool {

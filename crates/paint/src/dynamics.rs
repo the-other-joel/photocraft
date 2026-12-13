@@ -75,8 +75,9 @@ pub(crate) fn grid_cell(v: f64, offset: f64) -> f64 {
     w.floor() + offset
 }
 
+/// Interpolate the stylus channels for a point inserted along a constrained stroke.
 #[inline]
-fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
+pub fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
     let ff = f as f32;
     StrokePoint {
         x: a.x + (b.x - a.x) * f,

@@ -301,6 +301,13 @@ select.subject
 select.refineEdge
 select.focusArea
 layer.removeBackground
+ruler.list
+ruler.set
+ruler.remove
+ruler.fromPath
+ruler.toPath
+ruler.toSelection
+ruler.toSymmetry
 paint.configureRuler
 paint.rulerOptions
 paint.setSymmetry
@@ -1058,3 +1065,6 @@ curves.presets.list
 curves.presets.save
 curves.presets.load
 curves.presets.delete
+layer.liveSymmetry
+layer.expandSymmetry
+layer.transformReflection

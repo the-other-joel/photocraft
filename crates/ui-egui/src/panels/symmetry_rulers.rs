@@ -2,7 +2,7 @@
 //! selection in this panel, Layers and Paths, including its transform handles.
 use craft::behavior::{IconId, Value as Choice};
 use craft::ui::buttons::{Button, IconButton, SplitButton};
-use craft::ui::choice::Checkbox;
+use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::{PhotocraftApp, symmetry_ui};
 
+mod drawing;
 mod indicators;
 mod live;
 mod tree;
@@ -67,7 +68,9 @@ pub(crate) fn add_for_layer(app: &mut PhotocraftApp, layer: LayerId, mode: &'sta
     if app.session.active().and_then(|st| st.active_layer) != Some(layer) {
         app.run("layer.select", json!({"layer":layer.0,"mode":"replace"}))?;
     }
-    apply(app, Action::Add(mode))
+    apply(app, Action::Add(mode))?;
+    set_drawing_tab(app, false);
+    Ok(())
 }
 
 fn start_transform(app: &mut PhotocraftApp, name: String) -> Result<(), String> {
@@ -339,12 +342,41 @@ fn painting(ui: &mut egui::Ui, doc: &Document, options: &RulerOptions, action: &
     });
 }
 
+fn tab_id(app: &PhotocraftApp) -> egui::Id {
+    egui::Id::unique(("ruler-panel-drawing", app.session.active().map(|st| st.doc.id.0)))
+}
+
+pub(crate) fn set_drawing_tab(app: &PhotocraftApp, drawing: bool) {
+    let id = tab_id(app);
+    app.ctx().data_mut(|d| d.insert_temp(id, drawing));
+    app.ctx().request_repaint();
+}
+
+pub(super) fn panel_key(app: &PhotocraftApp) -> (bool, u64, u64, bool) {
+    let id = tab_id(app);
+    let drawing = app.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let (revision, presets) = drawing::version(app);
+    (drawing, revision, presets, crate::canvas::drawing::editing(app))
+}
+
 pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(st) = app.session.active() else {
         Text::new(tl!("No document")).show(ui);
         return;
     };
     let busy = !can_edit(app);
+    let (mut drawing, _, _, editing) = panel_key(app);
+    let tabs = [Entry::new(false, tl!("Symmetry")), Entry::new(true, tl!("Drawing"))];
+    if let Some(next) = Segmented::new(tl!("Ruler type"), Bind::given(drawing), &tabs).enabled(!editing).show(ui).value().copied()
+        && drawing != next
+    {
+        drawing = next;
+        set_drawing_tab(app, next);
+    }
+    if drawing || editing {
+        drawing::show(app, ui, busy, editing);
+        return;
+    }
     let mut action = None;
     let doc = &st.doc;
     let can_add = st.symmetry.is_none() || can_extend_rulers(st);

@@ -362,12 +362,48 @@ pub(super) fn stroke_into(s: &mut Session, cmd: &str, p: &Value, label: &str, br
 }
 
 /// Stroke with a resolved brush onto the target layer (pixels or mask).
+/// Interactive samples already follow their locked ruler. Raw automation
+/// samples use the same acquisition, interpolation and symmetry order.
+fn constrained(
+    s: &Session,
+    cmd: &str,
+    layer: Option<photocraft_doc::LayerId>,
+    p: &Value,
+    brush: &mut BrushSettings,
+    points: Vec<StrokePoint>,
+) -> Result<Vec<StrokePoint>> {
+    if !matches!(cmd, "paint.stroke" | "paint.pencil" | "paint.eraser") || !flag(p, "drawingRuler", true) {
+        return Ok(points);
+    }
+    let Some(&first) = points.first() else { return Ok(points) };
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let Some((_, mut track)) = photocraft_engine_core::drawing_cmds::start_for_layer(st, layer, [first.x, first.y]) else { return Ok(points) };
+    brush.smoothing.enabled = false;
+    let mut out = Vec::with_capacity(points.len());
+    let [x, y] = track.project([first.x, first.y]);
+    out.push(StrokePoint { x, y, ..first });
+    for pair in points.windows(2) {
+        let q = pair[1];
+        let samples = track.trace([q.x, q.y]);
+        if out.len().saturating_add(samples.len()) > 1_000_000 {
+            return Err(bad(cmd, "Drawing ruler stroke is too long"));
+        }
+        for (i, &[x, y]) in samples.iter().enumerate() {
+            let interp = photocraft_paint::dynamics::lerp_pt(&pair[0], &q, (i + 1) as f64 / samples.len() as f64);
+            out.push(StrokePoint { x, y, ..interp });
+        }
+    }
+    check_coords(&out, cmd)?;
+    Ok(out)
+}
+
 fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushSettings, pts: Vec<StrokePoint>, auto_erase: bool) -> Result<Value> {
     let raw_bg = s.tools.background;
     let bg_inks = s.tools.picked_role_cmyk(1);
     let bg = crate::color_cmds::swatch_in_doc(s, raw_bg);
     let fg = brush.color;
-    let (id, brush, zoom) = stroke_target(s, p, brush)?;
+    let (id, mut brush, zoom) = stroke_target(s, p, brush)?;
+    let pts = constrained(s, cmd, id, p, &mut brush, pts)?;
     let cmyk = doc_cmyk_space(s);
     let mut auto_erase_background = None;
     // The live stroke the canvas already rendered for exactly these params: take its pixels
@@ -1947,7 +1983,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "paint.pencil",
             "Pencil",
-            r##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"|"transparent"?=active drawing color (transparent erases),"mode":"normal|multiply|screen|…|behind (paints beneath existing pixels)|clear (erases with this brush)"="normal","erase":bool?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px, from 7 screen px before each point to 9 after, each edge rounded; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode),"zoom":view zoom=1,"autoErase":bool=false,"autoEraseBackground":bool? (reuse an Auto Erase choice from an earlier segment),"seed":u64?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+            r##"{"drawingRuler":bool=true,"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"|"transparent"?=active drawing color (transparent erases),"mode":"normal|multiply|screen|…|behind (paints beneath existing pixels)|clear (erases with this brush)"="normal","erase":bool?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px, from 7 screen px before each point to 9 after, each edge rounded; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode),"zoom":view zoom=1,"autoErase":bool=false,"autoEraseBackground":bool? (reuse an Auto Erase choice from an earlier segment),"seed":u64?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
             has_paintable,
             pencil,
             true

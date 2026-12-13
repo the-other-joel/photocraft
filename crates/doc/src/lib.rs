@@ -13,6 +13,7 @@ pub mod advanced;
 pub mod analysis;
 pub mod blend_if;
 pub mod comps;
+pub mod drawing;
 pub mod effects;
 pub mod frame;
 pub mod import_conversion;
@@ -1054,6 +1055,7 @@ pub struct Document {
     /// rulers, the Info panel and other position readouts measure from it; `[0, 0]` (the
     /// image's top-left) is the default.
     pub ruler_origin: [f64; 2],
+    pub drawing_rulers: Vec<drawing::DrawingRuler>,
     /// Active selection as a grayscale coverage surface (None = no selection).
     pub selection: Option<Surface>,
     pub metadata: Metadata,
@@ -1162,6 +1164,7 @@ impl Document {
             channels: Vec::new(),
             guides: Guides::default(),
             ruler_origin: [0.0, 0.0],
+            drawing_rulers: Vec::new(),
             selection: None,
             metadata: Metadata::default(),
             global_light: GlobalLight::default(),

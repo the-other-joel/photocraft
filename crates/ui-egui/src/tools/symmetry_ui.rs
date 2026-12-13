@@ -466,7 +466,7 @@ pub(crate) fn pick(app: &mut PhotocraftApp, ctx: &egui::Context, command: Symmet
     }
 }
 
-/// The butterfly, Layers and Symmetry Rulers all target the newly created axis.
+/// The butterfly, Layers and Rulers all target the newly created axis.
 /// An explicit document ruler has no owner and never inherits a folder axis.
 pub(crate) fn place_ruler(app: &mut PhotocraftApp, mode: &str, owner: Option<LayerId>, add: bool) -> Result<serde_json::Value, String> {
     let mode = SymmetryMode::from_id(mode).ok_or_else(|| tl!("Choose a ruler type.").to_owned())?;
@@ -514,7 +514,7 @@ pub(crate) fn owns_segments(key: &str) -> bool {
 }
 
 /// The butterfly retains the standard preset ranges. Explicit ruler creation
-/// in Layers and Symmetry Rulers offers the full document range.
+/// in Layers and Rulers offers the full document range.
 fn open_segments(app: &mut PhotocraftApp, mode: SymmetryMode, range: std::ops::RangeInclusive<u8>, params: serde_json::Value) -> DialogId {
     let (key, title) = match mode {
         SymmetryMode::Radial => (RADIAL_DIALOG, tl!("Radial Symmetry")),
@@ -526,7 +526,7 @@ fn open_segments(app: &mut PhotocraftApp, mode: SymmetryMode, range: std::ops::R
         let row = Param::new(SEGMENTS, tl!("Segment Count:"), ParamKind::range(low, high, default, SliderScale::Linear))
             .decimals(0)
             .opens_with(default)
-            .tooltip(tl!("Use the Symmetry Rulers panel to edit up to 32 segments."));
+            .tooltip(tl!("Use the Rulers panel to edit up to 32 segments."));
         ParamDialog::command(key, title, vec![row]).values(Bind::bound(fields)).layout(ParamLayout::Stacked)
     })
 }

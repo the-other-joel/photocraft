@@ -190,7 +190,7 @@ Live counts the desktop app's own panels, workspaces, tools and view handlers. H
 * Shapes (`window.panel.shapes`): headless: no, reach: window (shows or hides a desktop panel)
 * Styles (`window.panel.styles`): headless: no, reach: window (shows or hides a desktop panel)
 * Swatches (`window.panel.swatches`): headless: no, reach: window (shows or hides a desktop panel)
-* Symmetry Rulers (`window.panel.symmetryRulers`): headless: no, reach: window (shows or hides a desktop panel)
+* Rulers (`window.panel.symmetryRulers`): headless: no, reach: window (shows or hides a desktop panel)
 * Timeline (`window.panel.timeline`): headless: no, reach: window (shows or hides a desktop panel)
 * Tool Presets (`window.panel.toolPresets`): headless: no, reach: window (shows or hides a desktop panel)
 * Options (`window.panel.options`): headless: no, reach: window (shows or hides a desktop panel)

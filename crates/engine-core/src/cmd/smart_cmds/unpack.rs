@@ -257,6 +257,7 @@ struct Converted {
     out: Layer,
     roots: Vec<LayerId>,
     rulers: Vec<NamedPath>,
+    drawings: Vec<photocraft_doc::drawing::DrawingRuler>,
     placement: super::Homography,
 }
 
@@ -278,7 +279,8 @@ impl Converted {
             return;
         }
         let owners = self.rulers.iter_mut().filter_map(|p| p.symmetry.as_mut()?.ruler.as_mut()?.owner.as_mut());
-        for id in self.roots.iter_mut().chain(owners) {
+        let drawing_owners = self.drawings.iter_mut().filter_map(|r| r.owner.as_mut());
+        for id in self.roots.iter_mut().chain(owners).chain(drawing_owners) {
             if let Some(&new) = remap.get(id) {
                 *id = new;
             }
@@ -320,6 +322,7 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
         let sm = smart(doc, id)?;
         let mut src = source(s, doc, sm)?;
         let rulers: Vec<_> = std::mem::take(&mut src.paths).into_iter().filter(photocraft_doc::live_symmetry::is_ruler).collect();
+        let drawings = std::mem::take(&mut src.drawing_rulers);
         let roots = src.layers.iter().map(|l| l.id).collect();
         // Keeping the filters needs one layer of contents (filters that act on the whole smart object
         // can't be baked into several), as the reference drops them otherwise; only the layer count
@@ -347,7 +350,7 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
                 unpacked(so, layers)
             }
         };
-        let mut converted = Converted { original: id, out, roots, rulers, placement: placement(sm) };
+        let mut converted = Converted { original: id, out, roots, rulers, drawings, placement: placement(sm) };
         converted.assign_ids(&mut used);
         unpacked_layers.push(converted);
     }
@@ -358,10 +361,11 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let converted: Vec<u64> = unpacked_layers.iter().map(|item| item.out.id.0).collect();
     let changed = s.edit("Convert Smart Object to Layers", |doc, active| {
         let mut changed = false;
-        for Converted { original, out, roots, rulers, placement } in unpacked_layers {
+        for Converted { original, out, roots, rulers, drawings, placement } in unpacked_layers {
             let (new_id, group) = (out.id, out.is_group());
             let path = doc.path_of(original).ok_or(EngineError::NoLayer(original))?;
             *doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(original))? = out;
+            attached_rulers::unpack_drawing(doc, original, new_id, drawings, &placement)?;
             changed |= attached_rulers::unpack(doc, original, new_id, group, &roots, rulers, &placement)?;
         }
         doc.patterns.extend(patterns);

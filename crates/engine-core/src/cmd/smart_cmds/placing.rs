@@ -323,7 +323,7 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     cache.prune();
 
     sub.layers.iter_mut().for_each(|l| shift_layer(l, -b.x0, -b.y0));
-    if !sub.paths.is_empty() {
+    if !sub.paths.is_empty() || !sub.drawing_rulers.is_empty() {
         let shifts: Vec<_> = sub.layers.iter().map(|l| (l.id, -b.x0, -b.y0)).collect();
         crate::transform_cmds::owned_rulers::translate(&mut sub, &shifts)?;
     }

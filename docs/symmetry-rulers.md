@@ -2,6 +2,7 @@
 
 **2026-12-12 · PhotoCraft fork**
 
+To guide a single stroke along a shape, see [Drawing rulers](drawing-rulers.md).
 For brush strokes, see [Painting with nested rulers](brush-parity.md#painting-with-nested-rulers)
 or [Painting with several independent rulers](brush-parity.md#painting-with-several-rulers).
 For artwork that follows a ruler as you move it, use live symmetry.
@@ -9,8 +10,8 @@ For artwork that follows a ruler as you move it, use live symmetry.
 ## Choose a ruler
 
 In **Layers**, right-click the layer or folder that should own the ruler,
-then choose **Add Ruler**. The arrow beside the add button in **Window >
-Symmetry Rulers** offers the same choices. Set the segment count if prompted,
+then choose **Add Ruler**. Open **Window > Rulers** and select **Symmetry**
+for the same choices beside the add button. Set the segment count if prompted,
 place the center, then press Enter. Each ruler occupies one row in the tree.
 
 | Type | Result from a mark away from the guides | Segments |
@@ -20,7 +21,7 @@ place the center, then press Enter. Each ruler occupies one row in the tree.
 | Radial | Repeats the mark around a center, turning it the same way each time | 2–32 |
 | Mandala | Repeats a mirrored pair around a center | 3–32 |
 
-Select the ruler in **Symmetry Rulers** to edit **Type**, **Segments**,
+Select the ruler in **Rulers** to edit **Type**, **Segments**,
 **Center X**, **Center Y** and **Rotation**. The butterfly menu on the paint
 toolbar starts Radial at 5 and Mandala at 3. Its initial dialogs offer up to
 12 and 10 respectively. Use the panel or **Layers > Add Ruler** for larger counts.
@@ -54,8 +55,8 @@ while keeping a single editable source. Save as `.pcraft` to keep this setup.
    have an active ruler.
 2. Right-click the same row and choose **Live Symmetry > Enable Live Symmetry**.
    Hover over the butterfly at the right of the row to see the reflection count.
-3. Click the butterfly to open **Symmetry Rulers**. You can also open it from
-   **Window > Symmetry Rulers** and select the row in Layers. If the count is
+3. Click the butterfly to open **Rulers**. You can also open it from
+   **Window > Rulers** and select the row in Layers. If the count is
    zero, check that the chosen ruler is active.
 4. Edit the artwork inside the folder, or use **Layer > Smart Objects > Edit
    Contents** and save the contents. All live reflections update together.
@@ -230,7 +231,7 @@ at x = 300. The right guide is the reflection of the child across the folder axi
   and on-canvas handles. Support naming, locking, visibility, activation, scope
   and reparenting. Hiding guides leaves painting enabled. Allow temporary
   suspension of the parent, local ruler or all symmetry.
-- Dock Symmetry Rulers beside Layers. Bring it into view from the Window menu
+- Dock Rulers beside Layers. Bring it into view from the Window menu
   and make creation available directly from Layers, even on a blank document.
   All six ruler types default to the selected layer or folder. Offer an explicit
   document-wide target and preserve ownership when opening older drawings.

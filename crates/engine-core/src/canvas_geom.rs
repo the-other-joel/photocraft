@@ -241,6 +241,13 @@ fn transform_layer_geometry_with_artboards(l: &mut Layer, a: &Affine, content: b
 /// Document-level geometry: paths, notes, Count/Ruler marks, slices and guides. Guides survive
 /// axis-aligned maps (and swap orientation under 90° turns); any other map clears them.
 pub(crate) fn transform_doc_marks(doc: &mut Document, a: &Affine) {
+    // Keep an out-of-range guide editable, dormant at its last valid pose.
+    for ruler in &mut doc.drawing_rulers {
+        if ruler.transform(*a).is_err() {
+            ruler.enabled = false;
+            ruler.visible = false;
+        }
+    }
     for p in &mut doc.paths {
         p.path = p.path.transform(a);
     }

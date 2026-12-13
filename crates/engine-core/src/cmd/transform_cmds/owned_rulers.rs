@@ -13,9 +13,7 @@ fn owner(named: &NamedPath) -> Option<LayerId> {
 /// A moving folder carries its whole subtree. Walk the layer tree, never the
 /// symmetry tree, so moving a child cannot move an inherited guide.
 fn carried_by<T>(layers: &LayerTree, named: &NamedPath, target: impl FnMut(LayerId) -> Option<T>) -> Option<T> {
-    let owner = owner(named)?;
-    let index = layers.index();
-    std::iter::successors(Some(owner), |&id| index.parent(id)).take(photocraft_doc::MAX_GROUP_DEPTH + 1).find_map(target)
+    carried_drawing(layers, owner(named)?, target)
 }
 
 fn mapped(named: &NamedPath, h: &Homography) -> Result<(Path, Option<PresetSymmetry>)> {
@@ -60,10 +58,16 @@ fn whole(doc: &Document, id: LayerId) -> bool {
 }
 
 pub(crate) fn transform(doc: &mut Document, ids: &[LayerId], h: &Homography) -> Result<()> {
-    if !doc.paths.iter().any(|p| owner(p).is_some()) {
+    if doc.drawing_rulers.is_empty() && !doc.paths.iter().any(|p| owner(p).is_some()) {
         return Ok(());
     }
     let roots: std::collections::HashSet<_> = ids.iter().copied().filter(|&id| whole(doc, id)).collect();
+    for r in &mut doc.drawing_rulers {
+        if r.owner.is_some_and(|owner| carried_drawing(&doc.layers, owner, |i| roots.contains(&i).then_some(())).is_some()) {
+            let a = local_ruler_map(h, r.geometry.center).ok_or_else(|| crate::EngineError::Other("Drawing ruler transform is singular".into()))?;
+            r.transform(a).map_err(crate::EngineError::Other)?;
+        }
+    }
     let mut flips = Vec::new();
     for named in &mut doc.paths {
         if carried_by(&doc.layers, named, |id| roots.contains(&id).then_some(())).is_some() {
@@ -87,16 +91,29 @@ pub fn preview_ruler(doc: &Document, named: &NamedPath, ids: Option<&[LayerId]>,
     mapped(named, h).ok()?.1
 }
 
+fn carried_drawing<T>(layers: &LayerTree, owner: LayerId, mut f: impl FnMut(LayerId) -> Option<T>) -> Option<T> {
+    let index = layers.index();
+    std::iter::successors(Some(owner), |&id| index.parent(id)).take(photocraft_doc::MAX_GROUP_DEPTH + 1).find_map(&mut f)
+}
+
 pub(crate) fn translates_any(doc: &Document, ids: &[LayerId]) -> bool {
+    if doc.drawing_rulers.iter().any(|r| r.owner.is_some_and(|owner| carried_drawing(&doc.layers, owner, |id| ids.contains(&id).then_some(())).is_some())) {
+        return true;
+    }
     doc.paths.iter().any(|p| carried_by(&doc.layers, p, |id| ids.contains(&id).then_some(())).is_some())
 }
 
 pub(crate) fn translate(doc: &mut Document, moves: &[(LayerId, i32, i32)]) -> Result<()> {
-    if !doc.paths.iter().any(|p| owner(p).is_some()) {
+    if doc.drawing_rulers.is_empty() && !doc.paths.iter().any(|p| owner(p).is_some()) {
         return Ok(());
     }
     // Alignment and distribution can give each moving root a different delta.
     let shifts: HashMap<_, _> = moves.iter().map(|&(id, dx, dy)| (id, (dx, dy))).collect();
+    for r in &mut doc.drawing_rulers {
+        if let Some(&(dx, dy)) = r.owner.and_then(|owner| carried_drawing(&doc.layers, owner, |id| shifts.get(&id))) {
+            r.transform(Affine::translate(dx.into(), dy.into())).map_err(crate::EngineError::Other)?;
+        }
+    }
     for named in &mut doc.paths {
         if let Some(&(dx, dy)) = carried_by(&doc.layers, named, |id| shifts.get(&id))
             && (dx, dy) != (0, 0)

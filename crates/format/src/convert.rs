@@ -270,6 +270,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         channels: d.channels.iter().map(|c| channel_m(c, sink, true)).collect(),
         guides: d.guides.clone(),
         ruler_origin: d.ruler_origin,
+        drawing_rulers: d.drawing_rulers.clone(),
         selection: d.selection.as_ref().map(|s| surface_m(s, sink)),
         metadata: MetadataM {
             import_conversion,
@@ -693,6 +694,18 @@ impl Loader<'_> {
         for (s, k, h) in &m.metadata.psd_global_blocks {
             md.psd_global_blocks.push((key4(s)?, key4(k)?, self.fetch.blob(h)?));
         }
+        photocraft_doc::drawing::check_set(&m.drawing_rulers).map_err(FormatError::corrupt)?;
+        let mut drawing_rulers = m.drawing_rulers.clone();
+        for r in &mut drawing_rulers {
+            if let Some(owner) = r.owner {
+                // Missing owners must never enable a document-wide brush constraint.
+                r.owner = self.id_map.get(&owner.0).copied();
+                if r.owner.is_none() {
+                    r.enabled = false;
+                    r.visible = false;
+                }
+            }
+        }
         let mut paths = Vec::with_capacity(m.paths.len());
         for p in &m.paths {
             let mut symmetry = p.symmetry.clone();
@@ -764,6 +777,7 @@ impl Loader<'_> {
             channels,
             guides: m.guides.clone(),
             ruler_origin: m.ruler_origin,
+            drawing_rulers,
             selection: self.opt_surface(&m.selection)?,
             metadata: md,
             global_light: m.global_light,

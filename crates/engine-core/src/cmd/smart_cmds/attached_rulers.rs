@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{Document, EngineError, Layer, LayerId, Result, other};
 use crate::transform_cmds::owned_rulers;
+use photocraft_doc::drawing::{DrawingRuler, MAX_RULERS};
 use photocraft_doc::{NamedPath, RulerParent, RulerScope, RulerSettings, live_symmetry};
 
 fn rule(path: &NamedPath) -> Option<&RulerSettings> {
@@ -74,10 +75,40 @@ fn insert(doc: &mut Document, mut paths: Vec<NamedPath>, roots: &[LayerId]) -> R
     Ok(())
 }
 
+/// Drawing rulers have their own namespace. Keep the names of non-conflicting
+/// imports and reserve enough space for a copy suffix on long UTF-8 names.
+fn insert_drawing(doc: &mut Document, mut incoming: Vec<DrawingRuler>) -> Result<()> {
+    if incoming.is_empty() {
+        return Ok(());
+    }
+    if doc.drawing_rulers.len() + incoming.len() > MAX_RULERS {
+        return Err(other(format!("A document can have up to {MAX_RULERS} drawing rulers")));
+    }
+    let mut taken: HashSet<_> = doc.drawing_rulers.iter().chain(&incoming).map(|r| r.name.clone()).collect();
+    for r in &mut incoming {
+        if !doc.drawing_rulers.iter().any(|other| other.name == r.name) {
+            continue;
+        }
+        let mut n = 1;
+        loop {
+            let suffix = if n == 1 { " copy".to_owned() } else { format!(" copy {n}") };
+            let prefix = &r.name[..r.name.floor_char_boundary(256 - suffix.len())];
+            let candidate = format!("{prefix}{suffix}");
+            if taken.insert(candidate.clone()) {
+                r.name = candidate;
+                break;
+            }
+            n += 1;
+        }
+    }
+    doc.drawing_rulers.extend(incoming);
+    Ok(())
+}
+
 /// A regular duplicate shares the smart source but needs independent ruler
 /// owners, just like an independent duplicate. Pair descendants by tree order.
 pub(crate) fn copy_rulers(doc: &mut Document, sources: &[LayerId], copies: &[LayerId]) -> Result<()> {
-    if !doc.paths.iter().any(|p| rule(p).and_then(|r| r.owner).is_some()) {
+    if !doc.drawing_rulers.iter().any(|r| r.owner.is_some()) && !doc.paths.iter().any(|p| rule(p).and_then(|r| r.owner).is_some()) {
         return Ok(());
     }
     let mut owners = HashMap::new();
@@ -105,6 +136,15 @@ pub(crate) fn copy_rulers(doc: &mut Document, sources: &[LayerId], copies: &[Lay
             Some(p)
         })
         .collect();
+    let drawings = doc
+        .drawing_rulers
+        .iter()
+        .filter_map(|r| {
+            let owner = *owners.get(&r.owner?)?;
+            Some(DrawingRuler { owner: Some(owner), ..r.clone() })
+        })
+        .collect();
+    insert_drawing(doc, drawings)?;
     insert(doc, paths, copies)?;
     if !shifts.is_empty() {
         owned_rulers::translate(doc, &shifts)?;
@@ -130,6 +170,7 @@ pub(super) fn embed(doc: &Document, sub: &mut Document) -> Result<()> {
         [only] => doc.layer(only.id).and_then(outer_owner),
         _ => None,
     };
+    sub.drawing_rulers = doc.drawing_rulers.iter().filter(|r| r.owner != outer && r.owner.is_some_and(|id| sub.layer(id).is_some())).cloned().collect();
     sub.paths =
         doc.paths.iter().filter(|path| rule(path).is_some_and(|r| !stays(r, outer) && r.owner.is_some_and(|id| sub.layer(id).is_some()))).cloned().collect();
     let moving: HashSet<_> = sub.paths.iter().map(|p| p.name.clone()).collect();
@@ -183,11 +224,21 @@ pub(super) fn embed(doc: &Document, sub: &mut Document) -> Result<()> {
 pub(super) fn finish_embed(doc: &mut Document, ids: &[LayerId], replacement: LayerId, outer: Option<LayerId>) -> bool {
     let roots: HashSet<_> = ids.iter().copied().collect();
     let mut changed = false;
+    let index = doc.layers.index();
+    let selected = |owner| std::iter::successors(Some(owner), |&id| index.parent(id)).take(photocraft_doc::MAX_GROUP_DEPTH + 1).any(|id| roots.contains(&id));
+    doc.drawing_rulers.retain_mut(|r| {
+        if r.owner.is_some_and(selected) {
+            if r.owner != outer {
+                return false;
+            }
+            r.owner = Some(replacement);
+        }
+        true
+    });
     doc.paths.retain_mut(|path| {
         let Some(r) = rule_mut(path) else { return true };
         let Some(owner) = r.owner else { return true };
-        let index = doc.layers.index();
-        if !std::iter::successors(Some(owner), |&id| index.parent(id)).take(photocraft_doc::MAX_GROUP_DEPTH + 1).any(|id| roots.contains(&id)) {
+        if !selected(owner) {
             return true;
         }
         changed = true;
@@ -201,6 +252,28 @@ pub(super) fn finish_embed(doc: &mut Document, ids: &[LayerId], replacement: Lay
         true
     });
     changed
+}
+
+/// The wrapper's guides are already in canvas space. Only apply the object's
+/// placement to guides imported from inside its source.
+pub(super) fn unpack_drawing(
+    doc: &mut Document,
+    old: LayerId,
+    replacement: LayerId,
+    mut drawings: Vec<DrawingRuler>,
+    placement: &super::Homography,
+) -> Result<()> {
+    for r in &mut doc.drawing_rulers {
+        if r.owner == Some(old) {
+            r.owner = Some(replacement);
+        }
+    }
+    for r in &mut drawings {
+        r.owner.get_or_insert(replacement);
+        let map = crate::symmetry_cmds::local_ruler_map(placement, r.geometry.center).ok_or_else(|| other("Drawing ruler transform is singular"))?;
+        r.transform(map).map_err(other)?;
+    }
+    insert_drawing(doc, drawings)
 }
 
 /// Put the source's rulers back in destination pixel space. A document-wide

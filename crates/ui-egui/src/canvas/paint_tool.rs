@@ -59,6 +59,8 @@ pub(crate) struct PaintStroke {
     /// The drawing color at pen-down. A shortcut during a stroke applies to the next stroke.
     pub(super) paint_color: Option<[f32; 4]>,
     pub(super) pencil_auto_erase_chain: Option<super::strokes::PencilAutoEraseChain>,
+    /// Constraint chosen once at pen-down, before the engine expands brush symmetry.
+    pub(super) drawing: Option<super::drawing::Active>,
     /// ⇧ constraint of the stroke (`stroke_constraint`).
     pub(crate) constrain: Option<crate::stroke_constraint::Axis>,
     /// A ⇧-click line from the previous stroke's end. Smoothing doesn't apply to it, so it ends
@@ -89,6 +91,7 @@ impl PaintStroke {
             clear: false,
             paint_color: None,
             pencil_auto_erase_chain: None,
+            drawing: None,
             constrain: None,
             line: false,
             background_mouse_line: false,
@@ -198,6 +201,36 @@ fn hold_due(app: &PhotocraftApp, now_ms: f64) -> bool {
 fn push_point(app: &mut PhotocraftApp, stroke: &mut PaintStroke, at: [f64; 2]) {
     stroke.points.push([at[0], at[1], f64::from(app.stylus.pressure())]);
     app.stylus.record_point();
+}
+
+/// A sparse motion can cross several corners. Record one pen sample per vertex
+/// so that the preview and command consume exactly the same pressure/pose stream.
+/// A lifted pen keeps the last contact pressure, just like an unguided stroke.
+fn trace_ruler(app: &mut PhotocraftApp, stroke: &mut PaintStroke, at: [f64; 2], release: bool, repeat: bool) -> bool {
+    let Some(active) = &mut stroke.drawing else { return true };
+    let points = active.track.trace(at);
+    let count = points.len();
+    let from = stroke.points.len().saturating_sub(1);
+    let pressure = if release { stroke.points.last().map_or(1.0, |p| p[2]) } else { f64::from(app.stylus.pressure()) };
+    let threshold = if release { 0.0 } else { 0.25 };
+    for (i, [x, y]) in points.into_iter().enumerate() {
+        let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
+        stroke.pointer_at = Some([x, y]);
+        let moved = stroke.points.last().is_none_or(|p| (p[0] - x).abs() + (p[1] - y).abs() > threshold);
+        if moved || (repeat && i + 1 == count) {
+            // A dense path can amplify a long sequence of back-and-forth
+            // moves. Use the same ceiling as the automated stroke command.
+            if stroke.points.len() >= 1_000_000 {
+                app.ui.status = tl!("Drawing ruler stroke is too long. Try a shorter stroke.").to_owned();
+                app.ui.status_error = true;
+                return false;
+            }
+            stroke.points.push([x, y, pressure]);
+            app.stylus.record_point();
+        }
+    }
+    app.stylus.interpolate_vertices(&mut stroke.points, from);
+    true
 }
 
 /// The Brush's chosen Clear paints as Normal on the Background, and its Mode then reads Normal
@@ -390,6 +423,9 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     // Clear mode (`~` held, or chosen in the options bar) erases with the tool's own brush.
     let clear = transparent || clears(app, tool);
     let erase = secondary == SecondaryUse::Erase || tool == Tool::Eraser || clear;
+    // Keep Shift-click and Shift-drag available as an explicit straight-line override.
+    let mut drawing = super::drawing::track(app, crate::eraser_ui::drag_tool(app, tool, mods.alt), at, mods.shift);
+    let at = drawing.as_mut().map_or(at, |active| active.track.project(at));
     // A 1 px pencil line depends on the pixels, not where inside the pixel the click landed
     // (#4071). Snap both ends of the stroke to the aliased tip's grid.
     let (x, y) = snap_aliased_tip(app, tool, at[0], at[1]);
@@ -420,6 +456,8 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     // panel's source back.
     let tool = crate::eraser_ui::drag_tool(app, tool, mods.alt);
     let mut stroke = PaintStroke::new(tool, from.map_or([x, y], |p| [p[0], p[1]]), points, mods, erase);
+    stroke.pointer_at = drawing.as_ref().map(|_| [x, y]);
+    stroke.drawing = drawing;
     stroke.clear = clear;
     stroke.paint_color = app.session.tools.paint_color();
     stroke.line = from.is_some();
@@ -527,6 +565,14 @@ impl CanvasTool for PaintTool<'_> {
             let now_ms = pointer.time * 1000.0;
             app.stylus.record_pointer(now_ms, Some(pointer.sample));
             stroke.track(pointer.mods);
+            if stroke.drawing.is_some() {
+                if !trace_ruler(app, stroke, at, false, hold_due(app, now_ms)) {
+                    drop_stroke(app, state);
+                } else if app.live_stroke.is_none() {
+                    crate::stroke_trail::feed(app, stroke.tool, &stroke.points);
+                }
+                return;
+            }
             // ⇧ constrains the stroke (stroke_constraint.rs).
             let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
             let zoom = app.point_zoom();
@@ -594,7 +640,12 @@ impl CanvasTool for PaintTool<'_> {
             if background_connection.is_none() {
                 tap_at_peak_pressure(app, &mut stroke);
             }
-            if let Some(at) = at {
+            if let Some(at) = at.filter(|_| stroke.drawing.is_some()) {
+                if !trace_ruler(app, &mut stroke, at, true, false) {
+                    drop_stroke(app, state);
+                    return;
+                }
+            } else if let Some(at) = at {
                 let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
                 let zoom = app.point_zoom();
                 let start = stroke.constraint_start();

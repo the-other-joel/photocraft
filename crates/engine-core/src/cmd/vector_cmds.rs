@@ -78,6 +78,7 @@ pub use paths::PEN_STEP_NAMES;
 pub use paths::STROKE_PATH_TOOLS;
 pub use paths::is_work;
 pub use paths::path_mut;
+pub(crate) use paths::select_outline;
 use paths::{
     clipping_path_clear, clipping_path_set, path_delete, path_fill, path_rename, path_set, path_stroke, path_to_selection, path_to_selection_with_mode,
     path_transform, paths_list, resolve_path, select_to_work_path,

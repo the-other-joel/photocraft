@@ -560,6 +560,10 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let path = resolve_path(s, p.get("name").and_then(Value::as_str))?;
+    select_outline(s, p, path)
+}
+
+pub(crate) fn select_outline(s: &mut Session, p: &Value, path: Path) -> Result<Value> {
     // Validate before rasterizing or touching selection history. An unchecked feather value
     // could silently become zero (negative/string), or expand into an excessive blur.
     let feather = match p.get("feather") {

@@ -193,6 +193,7 @@ impl<'a> Indicators<'a> {
             return;
         }
         app.ui.selected_path = path;
+        super::set_drawing_tab(app, false);
         let result = crate::panel_docking::show_panel(app, "symmetryRulers", Some(true)).map(|_| ());
         report(app, result);
     }

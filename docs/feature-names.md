@@ -18,7 +18,8 @@ The catalog cleanup removes 136 dormant rows for branded composer labels, PDF pr
 
 ## Symmetry Rulers
 
-The **Symmetry Rulers** panel manages straight painting mirrors. **Owner** determines
+The **Rulers** panel has two tabs. [Drawing](drawing-rulers.md) guides
+strokes along editable shapes and paths. **Symmetry** manages painting mirrors. **Owner** determines
 which layer or folder carries the ruler when transformed. **Parent** determines
 which ruler reflects its marks. See [Painting with nested rulers](brush-parity.md#painting-with-nested-rulers).
 

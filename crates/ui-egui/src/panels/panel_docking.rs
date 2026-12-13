@@ -99,7 +99,7 @@ fn reveal_rulers(app: &mut PhotocraftApp, panel: String) -> Result<bool, String>
     let mut actions = Vec::new();
     match layout.place(&panel) {
         Some(PanelPlace::Floating { .. }) if app.workspaces.set.locked => {
-            return Err(tl!("Unlock the workspace to dock Symmetry Rulers.").to_owned());
+            return Err(tl!("Unlock the workspace to dock Rulers.").to_owned());
         }
         Some(PanelPlace::Floating { .. }) | None => {
             let (anchor, placement) =

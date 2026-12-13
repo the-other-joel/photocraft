@@ -332,6 +332,12 @@ impl Session {
         let mut doc = (*before).clone();
         let mut active = st.active_layer;
         let r = f(&mut doc, &mut active)?;
+        // Layer deletion also removes attached drawing guides in this undo step.
+        // Smart object conversion remaps surviving owners before returning here.
+        if doc.drawing_rulers.iter().any(|r| r.owner.is_some()) {
+            let layers = doc.layers.index();
+            doc.drawing_rulers.retain(|r| r.owner.is_none_or(|id| layers.path(id).is_some()));
+        }
         if photocraft_doc::live_symmetry::any(&doc) {
             for (_, _, layer) in doc.walk().into_iter().filter(|(_, _, l)| l.live_symmetry.is_some()) {
                 photocraft_doc::live_symmetry::placements(&doc, layer.id).map_err(EngineError::Other)?;

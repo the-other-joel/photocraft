@@ -496,7 +496,7 @@ pub(crate) fn rename_source(s: &mut Session, from: &str, to: &str) {
 
 /// Records `label` as a history state that changes the symmetry from `before` to `after` and the
 /// document's paths by `change` (which path is the symmetry, a new symmetry path, a moved one).
-fn symmetry_step(
+pub(crate) fn symmetry_step(
     s: &mut Session,
     label: &str,
     before: Option<PaintingSymmetry>,
@@ -885,7 +885,7 @@ fn source_layer(s: &Session, bound: Option<LayerId>) -> Result<LayerId> {
 
 /// The path a symmetry named `name` is taken from; for `"layer"`, the path of `layer` (the active
 /// layer when `None`).
-fn source_path(s: &Session, name: &str, layer: Option<LayerId>) -> Result<Path> {
+pub(crate) fn source_path(s: &Session, name: &str, layer: Option<LayerId>) -> Result<Path> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     if name == "work" {
         return st.doc.work_path.clone().ok_or_else(|| EngineError::Other("no work path".into()));

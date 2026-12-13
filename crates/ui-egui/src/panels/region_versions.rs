@@ -192,9 +192,16 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// other panel shows only what [`version`] holds.
 pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     match id {
-        "symmetryRulers" => {
-            version(app, (ruler_options(app), crate::symmetry_ui::can_edit(app), crate::symmetry_ui::in_box(app), app.ui.symmetry_transform.is_some()))
-        }
+        "symmetryRulers" => version(
+            app,
+            (
+                ruler_options(app),
+                crate::symmetry_ui::can_edit(app),
+                crate::symmetry_ui::in_box(app),
+                app.ui.symmetry_transform.is_some(),
+                super::symmetry_rulers::panel_key(app),
+            ),
+        ),
         // The thumbnail composites the same display document as the canvas, so it follows the previews of `previews`: the
         // dialogs' and panels' (a canvas drag's preview is not in them).
         "navigator" => version(app, (view(app), previews(app))),

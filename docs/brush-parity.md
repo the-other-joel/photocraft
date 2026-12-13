@@ -91,13 +91,14 @@ tablets against Photoshop side by side.
 | Vertical, Horizontal, Dual Axis, Diagonal, Radial, Mandala | available as presets and attached rulers |
 | From a path (Make Symmetry Path) | done |
 | Independent rulers in the Paths panel | available with Brush, Pencil and Eraser |
-| Layer and folder mirrors in Symmetry Rulers | hierarchical raster painting with Brush, Pencil, Eraser and Lasso Fill |
+| Layer and folder mirrors in Rulers | hierarchical raster painting with Brush, Pencil, Eraser and Lasso Fill |
 | [Live symmetry on folders and Smart Objects](symmetry-rulers.md#live-symmetry-on-folders-and-smart-objects) | optional reflections of existing artwork and future edits |
 | Wavy, Circle, Spiral, Parallel Lines | missing (#2659 was closed after the existing symmetry control became available in every theme, #2704) |
 
 ### Painting with nested rulers
 
-Choose **Window > Symmetry Rulers** to show or hide the panel. By default
+Choose **Window > Rulers** to show the panel and select **Symmetry**.
+Use [Drawing](drawing-rulers.md) to constrain the source stroke. By default
 it docks beside **Layers**, **Channels** and **Paths**. The butterfly menu
 in the brush options bar controls painting symmetry.
 
@@ -114,7 +115,7 @@ in the brush options bar controls painting symmetry.
 The Layers panel menu also offers **Add Ruler** for the selected row. With a
 paint tool active, choosing any of the six presets from the butterfly
 menu attaches a ruler to the selected layer or folder. To create a ruler that
-applies everywhere, choose **Add to > Entire document** in Symmetry Rulers.
+applies everywhere, choose **Add to > Entire document** in Rulers.
 
 The right end of each affected row shows one icon. A ruler means a direct
 attachment and a butterfly means inherited or live symmetry. Hover over
@@ -123,7 +124,7 @@ open the hierarchy. Shift-click the ruler to toggle a single attached
 ruler on a row with live symmetry off.
 
 Existing document-wide rulers stay unattached. To reuse two such lines, select
-the center line in Symmetry Rulers and set **Owner** to the folder. Select
+the center line in Rulers and set **Owner** to the folder. Select
 the other line, set **Owner** to the paint layer and choose **Parent > Automatic**.
 If a folder has several rulers, automatic parenting prefers its first active
 ruler. Choose a specific parent to keep that link when switching rulers.

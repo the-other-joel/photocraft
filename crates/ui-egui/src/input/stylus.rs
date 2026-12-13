@@ -322,6 +322,31 @@ impl Stylus {
         self.times.push(self.time_ms);
     }
 
+    /// A ruler may bridge one pointer move with several vertices. Fill their
+    /// pressure, pose and relative times from the real samples on either side.
+    pub(crate) fn interpolate_vertices(&mut self, points: &mut [[f64; 3]], from: usize) {
+        let to = points.len().saturating_sub(1);
+        if to <= from + 1 {
+            return;
+        }
+        let a = self.stroke_point(from, &points[from]);
+        let b = self.stroke_point(to, &points[to]);
+        let base = self.point_ms(0);
+        for (i, point) in points.iter_mut().enumerate().take(to).skip(from + 1) {
+            let p = photocraft_paint::dynamics::lerp_pt(&a, &b, (i - from) as f64 / (to - from) as f64);
+            point[2] = f64::from(p.pressure);
+            if let Some(tilt) = self.stroke.get_mut(i) {
+                *tilt = [p.tilt_x, p.tilt_y, p.rotation];
+            }
+            if let Some(present) = self.pressure_present.get_mut(i) {
+                *present = p.pressure_present;
+            }
+            if let Some(time) = self.times.get_mut(i) {
+                *time = base + p.time;
+            }
+        }
+    }
+
     /// Record a point the held pen repeats at `time_ms` (the pose stays the last pointer's).
     pub(crate) fn repeat_point(&mut self, time_ms: f64) {
         self.time_ms = time_ms;

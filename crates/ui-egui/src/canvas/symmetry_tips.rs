@@ -86,11 +86,21 @@ fn copies(app: &PhotocraftApp, st: &DocState, symmetry: Option<&StrokeSymmetry>,
 /// Outline copies use the same pen-down branch as the eventual Lasso fill.
 /// Stream one curve at a time so dense freehand samples never need a point
 /// array per spoke. A live ancestor can clip the curve to a single sector.
-pub(super) fn fill_outlines(app: &PhotocraftApp, points: &[[f64; 2]], mut draw: impl FnMut(&[Point])) {
+pub(super) fn fill_outlines(app: &PhotocraftApp, points: &[[f64; 2]], draw: impl FnMut(&[Point])) {
+    let Some(&start) = points.first() else { return };
+    let mut budget = usize::MAX;
+    reflected_outlines(app, start, points, &mut budget, draw);
+}
+
+/// A guide picks its branch at its center, a Lasso fill at the first point.
+/// Share the same live ancestor transforms, region clipping and deduplication.
+pub(super) fn reflected_outlines(app: &PhotocraftApp, start: [f64; 2], points: &[[f64; 2]], budget: &mut usize, mut draw: impl FnMut(&[Point])) {
     use photocraft_doc::live_symmetry::Placement;
     use photocraft_engine::symmetry_cmds::PaintingSymmetry;
     let Some(st) = app.session.active().filter(|s| s.symmetry.is_some()) else { return };
-    let Some(&start) = points.first() else { return };
+    if points.len() > *budget {
+        return;
+    }
     let channel = photocraft_engine::channel_cmds::edits_channel(&app.session);
     let layer = if channel { None } else { st.active_layer };
     let Ok(symmetry) = resolve_stroke(st, layer, start) else { return };
@@ -139,6 +149,8 @@ pub(super) fn fill_outlines(app: &PhotocraftApp, points: &[[f64; 2]], mut draw: 
         if photocraft_geom::symmetry::same_transform(&map, &Affine::IDENTITY) {
             continue;
         }
+        let Some(left) = budget.checked_sub(points.len()) else { return };
+        *budget = left;
         for &[x, y] in points {
             let point = DocPoint::new(x, y);
             if clips.iter().all(|(before, p)| p.includes(before.apply(point))) {
@@ -164,19 +176,25 @@ pub(super) fn at_press(app: &PhotocraftApp, st: &photocraft_engine::DocState, po
     resolve_stroke(st, layer, point).ok().flatten()
 }
 
-fn positions(app: &PhotocraftApp, pointer: [f64; 2], shift: bool) -> Vec<Tip> {
-    let Some(st) = app.session.active().filter(|st| st.symmetry.is_some() || !st.doc.paths.is_empty()) else { return Vec::new() };
+fn positions(app: &PhotocraftApp, pointer: [f64; 2], shift: bool, projected: Option<[f64; 2]>) -> Vec<Tip> {
+    let Some(st) = app.session.active().filter(|st| projected.is_some() || st.symmetry.is_some() || !st.doc.paths.is_empty()) else { return Vec::new() };
     let stroke = stroking(app);
     let tool = app.ui.tool;
     let snap = |[x, y]: [f64; 2]| strokes::snap_aliased_tip(app, tool, x, y);
-    let (x, y) = snap(stroke.and_then(|s| s.pointer_at).unwrap_or(pointer));
+    let tip = projected.unwrap_or(pointer);
+    let (x, y) = snap(stroke.and_then(|s| s.pointer_at).unwrap_or(tip));
     let at = Point::new(x, y);
-    if let Some(live) = app.session.active_index().and_then(|idx| strokes::live_stroke(app, idx)) {
-        return copies(app, st, live.symmetry.as_ref(), at);
+    let mut copies = if let Some(live) = app.session.active_index().and_then(|idx| strokes::live_stroke(app, idx)) {
+        copies(app, st, live.symmetry.as_ref(), at)
+    } else {
+        // A Shift-click connects to an existing mark. Its first point determines the branch.
+        let (sx, sy) = snap(stroke.map(|s| s.start).or_else(|| crate::stroke_constraint::line_preview_start(app, tool, shift)).unwrap_or(tip));
+        copies(app, st, at_press(app, st, [sx, sy]).as_ref(), at)
+    };
+    if projected.is_some() && snap(pointer) != (x, y) {
+        copies.push(Tip::painted(at));
     }
-    // A Shift-click connects to an existing mark. Its first point determines the branch.
-    let (sx, sy) = snap(stroke.map(|s| s.start).or_else(|| crate::stroke_constraint::line_preview_start(app, tool, shift)).unwrap_or(pointer));
-    copies(app, st, at_press(app, st, [sx, sy]).as_ref(), at)
+    copies
 }
 
 /// A Pencil or Block tip snaps independently at each reflected location.
@@ -240,12 +258,14 @@ pub(super) fn show(ui: &mut egui::Ui, app: &PhotocraftApp, view: &CanvasView, cu
         || (stroking(app).is_none() && (mods.cmd || super::cursor_policy::alt_samples(tool, mods)))
         || app.ui.transform.is_some()
         || app.ui.symmetry_transform.is_some()
+        || super::drawing::editing(app)
         || app.brush_resize.active()
         || (matches!(cursor, PaintedCursor::Hidden) && app.tip_cell.is_none())
     {
         return;
     }
-    let paths: Vec<_> = positions(app, pointer, mods.shift)
+    let projected = super::drawing::preview(ui, app, view, pointer, mods.shift);
+    let paths: Vec<_> = positions(app, pointer, mods.shift, projected)
         .into_iter()
         .filter_map(|tip| {
             let mut path = outline(app, view, cursor, tip.source)?;
@@ -254,7 +274,8 @@ pub(super) fn show(ui: &mut egui::Ui, app: &PhotocraftApp, view: &CanvasView, cu
         })
         .collect();
     if !paths.is_empty() {
-        SelectionOutline::solid(tl!("Mirrored brush tips"), &paths).show_at(ui, view.rect);
+        let label = if projected.is_some() { tl!("Constrained brush tips") } else { tl!("Mirrored brush tips") };
+        SelectionOutline::solid(label, &paths).show_at(ui, view.rect);
     }
 }
 
@@ -291,7 +312,7 @@ mod tests {
         app.run("layer.liveSymmetry", json!({"layer":folder,"enabled":true})).unwrap();
         app.run("layer.select", json!({"layer":layer,"mode":"replace"})).unwrap();
         let xs = |app: &crate::PhotocraftApp| {
-            let mut xs: Vec<_> = super::positions(app, [180., 150.], false).into_iter().map(|p| p.center.x.round() as i32).collect();
+            let mut xs: Vec<_> = super::positions(app, [180., 150.], false, None).into_iter().map(|p| p.center.x.round() as i32).collect();
             xs.sort_unstable();
             xs
         };
@@ -304,6 +325,21 @@ mod tests {
         app.run("layer.layerMask.revealAll", json!({})).unwrap();
         app.ui.mask_target = true;
         assert!(xs(app).is_empty());
+    }
+
+    #[test]
+    fn drawing_ruler_projects_the_hover_tip_before_reflection() {
+        let mut h = harness(Tool::Brush);
+        let app = h.state_mut();
+        app.session.tools.brush.size = 18.;
+        app.run("paint.setSymmetry", json!({"mode":"vertical","center":[200,150],"history":true})).unwrap();
+        app.run("ruler.set", json!({"value":{"name":"Baseline","geometry":{"width":160,"center":[100,100]}}})).unwrap();
+        h.run_steps(2);
+        hover(&mut h, 120., 145., Modifiers::NONE);
+        let tip = |x, y| h.output().shapes.iter().any(|s| surrounds(&s.shape, screen(&h, x, y)));
+        assert!(tip(120., 100.));
+        assert!(tip(280., 100.));
+        assert!(!tip(280., 145.));
     }
 
     #[test]
