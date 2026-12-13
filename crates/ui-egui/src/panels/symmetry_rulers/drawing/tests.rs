@@ -68,7 +68,7 @@ fn drawing_rulers_can_be_created_retyped_and_locked_in_place() {
     let mut session = photocraft_engine::Session::new();
     session.execute("file.new", json!({"width":100,"height":80})).unwrap();
     session.execute("layer.new.layer", json!({"name":"Details"})).unwrap();
-    let mut h = Harness::builder().with_size(egui::vec2(1440., 900.)).with_step_dt(1. / 60.).build_eframe(|cc| {
+    let mut h = Harness::builder().with_size(egui::vec2(1440., 1350.)).with_step_dt(1. / 60.).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default())
     });
@@ -98,15 +98,67 @@ fn drawing_rulers_can_be_created_retyped_and_locked_in_place() {
     assert_eq!(rulers.len(), 1);
     assert_eq!(rulers[0].name, original.name);
     assert_eq!(rulers[0].geometry.shape, Shape::Arc);
+    let edited = rulers[0].clone();
+    let preset = |h: &mut Harness<'_, Box<PhotocraftApp>>, name: &str| {
+        h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::ListBoxOption, name).click();
+        h.run_steps(5);
+    };
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").accesskit_node().value().as_deref(), Some("Line (modified)"));
+    preset(&mut h, "Circle");
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.active().unwrap().doc.drawing_rulers.as_slice(), std::slice::from_ref(&edited));
+    preset(&mut h, "Circle");
+    h.get_by_role_and_label(Role::Button, "Replace").click();
+    h.run_steps(5);
+    assert_eq!(h.state().session.active().unwrap().doc.drawing_rulers[0].geometry.shape, Shape::Circle);
+    assert!(h.state_mut().session.undo());
+    h.run_steps(5);
+    assert_eq!(h.state().session.active().unwrap().doc.drawing_rulers.as_slice(), std::slice::from_ref(&edited));
     h.get_by_role_and_label(Role::CheckBox, "Lock").focus();
     h.run_steps(2);
     h.key_press(egui::Key::Space);
     h.run_steps(4);
     assert!(h.state().session.active().unwrap().doc.drawing_rulers[0].locked);
     assert!(h.get_by_role_and_label(Role::ComboBox, "Type").accesskit_node().is_disabled());
-    assert!(h.get_by_role_and_label(Role::Button, "Apply preset").accesskit_node().is_disabled());
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Preset").accesskit_node().is_disabled());
     h.get_by_role_and_label(Role::Button, "Add ruler").click();
     h.run_steps(5);
     assert_eq!(h.state().session.active().unwrap().doc.drawing_rulers.len(), 2);
-    assert!(!h.get_by_role_and_label(Role::ComboBox, "Ruler").accesskit_node().is_disabled());
+    let rulers = &h.state().session.active().unwrap().doc.drawing_rulers;
+    assert_eq!(rulers[1].geometry.shape, Shape::Circle);
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "Preset").accesskit_node().is_disabled());
+    preset(&mut h, "Arc");
+    assert_eq!(h.state().session.active().unwrap().doc.drawing_rulers[1].geometry.shape, Shape::Arc);
+    h.query_all_by_label(original.name.as_str())
+        .find(|n| matches!(n.accesskit_node().role(), Role::ListItem | Role::TreeItem | Role::ListBoxOption))
+        .unwrap()
+        .click();
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Type").accesskit_node().is_disabled());
+    h.get_by_label(format!("Lock {}", original.name).as_str()).click();
+    h.run_steps(4);
+    assert!(!h.state().session.active().unwrap().doc.drawing_rulers[0].locked);
+    preset(&mut h, "Line");
+    h.get_by_role_and_label(Role::Button, "Add as new ruler").click();
+    h.run_steps(5);
+    let rulers = &h.state().session.active().unwrap().doc.drawing_rulers;
+    assert_eq!(rulers.len(), 3);
+    assert_eq!(rulers[0], edited);
+    assert_eq!(rulers[2].geometry.shape, Shape::Line);
+    assert_eq!(rulers[2].owner, original.owner);
+    assert_ne!(rulers[2].name, original.name);
+    h.get_by_role_and_label(Role::Button, "Add ruler from preset").click();
+    h.run_steps(4);
+    h.query_all_by_label("Arc").find(|n| matches!(n.accesskit_node().role(), Role::MenuItem | Role::MenuItemRadio)).unwrap().click();
+    h.run_steps(5);
+    let rulers = &h.state().session.active().unwrap().doc.drawing_rulers;
+    assert_eq!(rulers.len(), 4);
+    assert_eq!(rulers[2].geometry.shape, Shape::Line);
+    assert_eq!(rulers[3].geometry.shape, Shape::Arc);
+    h.get_by_label(format!("Visibility {}", original.name).as_str()).click();
+    h.run_steps(4);
+    assert!(!h.state().session.active().unwrap().doc.drawing_rulers[0].visible);
 }

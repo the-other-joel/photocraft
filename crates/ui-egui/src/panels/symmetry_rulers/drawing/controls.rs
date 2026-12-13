@@ -270,15 +270,20 @@ fn modifiers(ui: &mut egui::Ui, items: &mut Vec<Modifier>) {
     }
 }
 
-pub(super) fn properties(ui: &mut egui::Ui, doc: &Document, r: &mut DrawingRuler, editor: &mut Editor, action: &mut Option<Action>) {
+pub(super) fn identity(ui: &mut egui::Ui, r: &mut DrawingRuler) {
+    if r.locked {
+        Field::new(tl!("Name")).show(ui, |ui, _| Text::new(r.name.clone()).show(ui));
+    } else {
+        text_input(ui, tl!("Name"), &mut r.name, 256);
+    }
     Row::new().show(ui, |ui, _| {
         Checkbox::new(Bind::bound(&mut r.enabled)).label(tl!("Snap")).tooltip(tl!("Hold Shift at the start of a stroke to bypass snapping.")).show(ui);
         Checkbox::new(Bind::bound(&mut r.visible)).label(tl!("Show")).tooltip(tl!("Hidden or transparent rulers still snap.")).show(ui);
         check(ui, tl!("Lock"), &mut r.locked);
     });
-    if r.locked {
-        return;
-    }
+}
+
+pub(super) fn actions(ui: &mut egui::Ui, doc: &Document, r: &mut DrawingRuler, action: &mut Option<Action>) {
     Row::new().show(ui, |ui, _| {
         if button(ui, tl!("Adjust on canvas"), true) {
             *action = Some(Action::Adjust(r.name.clone()));
@@ -287,6 +292,13 @@ pub(super) fn properties(ui: &mut egui::Ui, doc: &Document, r: &mut DrawingRuler
             *action = Some(Action::Remove(r.name.clone()));
         }
     });
+    attachment(ui, doc, r);
+}
+
+pub(super) fn properties(ui: &mut egui::Ui, r: &mut DrawingRuler, editor: &mut Editor) {
+    if r.locked {
+        return;
+    }
     check(ui, tl!("Advanced"), &mut editor.advanced);
     let mut extra = Extras { advanced: editor.advanced, pins: &mut r.pins, choices: vec![] };
     Section::new(tl!("Geometry")).initially_open(true).show(ui, |ui, _| {
@@ -301,9 +313,7 @@ pub(super) fn properties(ui: &mut egui::Ui, doc: &Document, r: &mut DrawingRuler
     });
     Section::new(tl!("Modifiers")).initially_open(false).show(ui, |ui, _| modifiers(ui, &mut r.geometry.modifiers));
     extra.edit(ui);
-    Section::new(tl!("Ruler properties")).initially_open(false).show(ui, |ui, _| {
-        text_input(ui, tl!("Name"), &mut r.name, 256);
-        attachment(ui, doc, r);
+    Section::new(tl!("Appearance")).initially_open(false).show(ui, |ui, _| {
         percent(ui, tl!("Opacity (%)"), &mut r.opacity, 0., 1.);
         for (label, v) in [tl!("Red"), tl!("Green"), tl!("Blue")].into_iter().zip(&mut r.color) {
             *v = integer(ui, label, f64::from(*v), 0., 255.) as u8;

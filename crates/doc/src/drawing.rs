@@ -3,11 +3,37 @@
 use crate::{LayerId, Subpath};
 use photocraft_geom::{
     Affine, Point,
-    drawing::{Constraint, Geometry, Outline},
+    drawing::{Constraint, Geometry, Outline, Shape},
 };
 use serde::{Deserialize, Serialize};
 
 pub const MAX_RULERS: usize = 64;
+
+/// The starting recipe is descriptive only. Rendering never requires a preset library.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum DrawingPreset {
+    Shape(Shape),
+    Parallel,
+    Concentric,
+    Rays,
+    Curves,
+    User(String),
+}
+
+impl Default for DrawingPreset {
+    fn default() -> Self {
+        Self::Shape(Shape::Line)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(deny_unknown_fields)]
+pub struct PresetOrigin {
+    pub recipe: DrawingPreset,
+    /// Original scale for comparing pixel-valued settings after a resize.
+    pub size: f64,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -23,6 +49,8 @@ pub struct DrawingRuler {
     pub color: [u8; 3],
     pub opacity: f64,
     pub pins: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<PresetOrigin>,
     /// Normalized editable source for a captured Bézier or freehand path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<Subpath>,
@@ -44,6 +72,7 @@ impl Default for DrawingRuler {
             color: [49, 141, 245],
             opacity: 0.9,
             pins: vec![],
+            preset: None,
             source: None,
             basis: [1., 0., 0., 1.],
         }
@@ -52,6 +81,12 @@ impl Default for DrawingRuler {
 
 impl DrawingRuler {
     pub fn check(&self) -> Result<(), String> {
+        if let Some(origin) = &self.preset
+            && (!(0.01..=1e6).contains(&origin.size)
+                || matches!(&origin.recipe, DrawingPreset::User(name) if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control)))
+        {
+            return Err("Invalid drawing preset origin".into());
+        }
         if self.name.trim().is_empty() || self.name.len() > 256 || self.name.chars().any(char::is_control) {
             return Err("Choose a ruler name between 1 and 256 bytes without control characters".into());
         }

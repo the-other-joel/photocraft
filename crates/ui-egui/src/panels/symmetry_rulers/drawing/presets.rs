@@ -1,10 +1,13 @@
 //! User presets are portable recipes. Preferences hold a versioned JSON string
 //! because the preference backend cannot represent nulls or heterogeneous lists.
 use super::*;
+pub(super) use photocraft_doc::drawing::DrawingPreset as Pick;
+use photocraft_doc::drawing::PresetOrigin;
 use photocraft_geom::drawing::{Constraint, Mode, ModifierKind};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod status;
 #[cfg(test)]
 mod tests;
 
@@ -12,23 +15,11 @@ const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PRESETS: usize = 256;
 const MAX_NAME: usize = 128;
 
-#[derive(Clone, PartialEq, Debug)]
-pub(super) enum Pick {
-    Shape(Shape),
-    Parallel,
-    Concentric,
-    Rays,
-    Curves,
-    User(String),
+pub(super) trait Label {
+    fn label(&self) -> &str;
 }
 
-impl Default for Pick {
-    fn default() -> Self {
-        Self::Shape(Shape::Line)
-    }
-}
-
-impl Pick {
+impl Label for Pick {
     fn label(&self) -> &str {
         match self {
             Self::Shape(s) => tl!(s.label()),
@@ -78,6 +69,7 @@ impl Saved {
             return Err(tl!("Use a preset name and optional folder of up to 128 bytes each.").into());
         }
         let r = &mut self.ruler;
+        r.preset = None;
         r.name.clone_from(&self.name);
         r.owner = None;
         r.visible = true;
@@ -111,7 +103,7 @@ impl Saved {
     fn instantiate(&self, r: &mut DrawingRuler, center: [f64; 2], size: f64) {
         let src = &self.ruler;
         let mut g = src.geometry.clone();
-        let scale = if self.options.size { 1. } else { size / g.width.max(g.height) };
+        let scale = if self.options.size { 1. } else { size / extent(&g) };
         if !self.options.size {
             g.width = (g.width * scale).max(0.01);
             g.height = (g.height * scale).max(0.01);
@@ -141,7 +133,7 @@ impl Saved {
             r.pins.clone_from(&src.pins);
         }
         r.geometry = g;
-        r.basis = src.basis;
+
         r.source.clone_from(&src.source);
     }
 }
@@ -201,19 +193,24 @@ pub(super) fn read(app: &PhotocraftApp) -> Arc<Library> {
     library
 }
 
+fn extent(g: &Geometry) -> f64 {
+    if g.custom.is_empty() && matches!(g.shape, Shape::Line | Shape::Circle | Shape::Wave) { g.width } else { g.width.max(g.height) }
+}
+
 impl Library {
     fn get(&self, pick: &Pick) -> Option<&Saved> {
         let Pick::User(name) = pick else { return None };
         self.items.iter().find(|p| p.name == *name)
     }
 
-    pub(super) fn picker(&self, ui: &mut egui::Ui, pick: &Pick) -> Option<Pick> {
-        if matches!(pick, Pick::User(_)) && self.get(pick).is_none() {
-            return Some(Pick::default());
-        }
-        let mut entries: Vec<_> = Shape::ALL.into_iter().map(|s| Entry::new(Pick::Shape(s), tl!(s.label()))).collect();
+    pub(super) fn available(&self, pick: &Pick) -> bool {
+        !matches!(pick, Pick::User(_)) || self.get(pick).is_some()
+    }
+
+    pub(super) fn choices(&self) -> Vec<Entry<Option<Pick>>> {
+        let mut entries: Vec<_> = Shape::ALL.into_iter().map(|s| Entry::new(Some(Pick::Shape(s)), tl!(s.label()))).collect();
         for special in [Pick::Parallel, Pick::Concentric, Pick::Rays, Pick::Curves] {
-            entries.push(Entry::new(special.clone(), special.label().to_owned()));
+            entries.push(Entry::new(Some(special.clone()), special.label().to_owned()));
         }
         let mut ordered: Vec<_> = self.items.iter().collect();
         ordered.sort_by_key(|s| (!s.favorite, &s.folder, &s.name));
@@ -221,7 +218,7 @@ impl Library {
         for p in ordered {
             let prefix = if p.favorite { "★ " } else { "" };
             let folder = if p.folder.is_empty() { tl!("My presets") } else { &p.folder };
-            let entry = Entry::new(Pick::User(p.name.clone()), format!("{prefix}{folder} / {}", p.name));
+            let entry = Entry::new(Some(Pick::User(p.name.clone())), format!("{prefix}{folder} / {}", p.name)).closed_label(p.name.clone());
             if p.favorite {
                 favorites.push(entry);
             } else {
@@ -229,18 +226,27 @@ impl Library {
             }
         }
         favorites.extend(entries);
-        picker(ui, tl!("Preset"), pick.clone(), &favorites)
+        favorites
     }
 
     pub(super) fn make(&self, pick: &Pick, doc: &Document, old: Option<&DrawingRuler>) -> DrawingRuler {
         let mut r = old.cloned().unwrap_or_else(|| DrawingRuler { name: pick.label().to_owned(), ..Default::default() });
         let [w, h] = [f64::from(doc.size.width), f64::from(doc.size.height)];
         let center = old.map_or([w / 2., h / 2.], |old| old.geometry.center);
-        let size = old.map_or(w.min(h).max(1.) * 0.6, |old| old.geometry.width.max(old.geometry.height));
+        let size = old.map_or(w.min(h).max(1.) * 0.6, |old| extent(&old.geometry));
+        self.instantiate(pick, &mut r, center, size);
+        r
+    }
+
+    fn instantiate(&self, pick: &Pick, r: &mut DrawingRuler, center: [f64; 2], size: f64) {
+        r.preset = Some(PresetOrigin { recipe: pick.clone(), size });
         if let Some(saved) = self.get(pick) {
-            saved.instantiate(&mut r, center, size);
-            return r;
+            saved.instantiate(r, center, size);
+            return;
         }
+        // A built-in preset also chooses a stroke mode. A Type edit leaves it alone.
+        r.constraint = Constraint::default();
+        r.pivot = None;
         let shape = match pick {
             Pick::Shape(s) => *s,
             Pick::Parallel => {
@@ -262,7 +268,6 @@ impl Library {
         g.rotation = r.geometry.rotation;
         r.geometry = g;
         r.source = None;
-        r
     }
 
     fn unique(&self, name: &str) -> String {
@@ -376,12 +381,28 @@ fn update(library: &mut Library, editor: &super::Editor, change: Change) -> Resu
 }
 
 pub(super) fn apply(app: &mut PhotocraftApp, editor: &mut super::Editor, library: &Library, change: Change) -> Result<(), String> {
+    let selected = app.session.active().and_then(|st| st.doc.drawing_rulers.iter().find(|r| r.name == editor.selected && !r.locked));
+    let attach = selected
+        .filter(|r| match &change {
+            Change::Save(value) | Change::Update(value) => *r == value.as_ref(),
+            Change::Rename => r.preset.as_ref().is_some_and(|o| o.recipe == editor.preset),
+            _ => false,
+        })
+        .map(|r| (r.name.clone(), extent(&r.geometry), r.preset.clone()));
+    let rename = matches!(change, Change::Rename);
     let mut next = library.clone();
     let pick = update(&mut next, editor, change)?;
     if next.items.len() > MAX_PRESETS {
         return Err(tl!("The library holds up to 256 presets.").into());
     }
     let encoded = encode(&next.items)?;
+    // Stamp only the edited ruler. The saved library never owns or updates existing guides.
+    if let Some((name, size, previous)) = attach {
+        let size = if rename { previous.map_or(size, |o| o.size) } else { size };
+        let origin = PresetOrigin { recipe: pick.clone(), size };
+        app.run("ruler.set", json!({"name":name, "value":{"preset":origin}}))?;
+        editor.last = pick.clone();
+    }
     app.session.prefs.edit(|prefs| {
         prefs.sections.insert(PREFS.into(), json!({"library":encoded}));
     });
@@ -397,6 +418,14 @@ pub(super) fn manage(ui: &mut egui::Ui, library: &Library, editor: &mut super::E
         if let Some(error) = &library.error {
             Text::new(error.clone()).show(ui);
             return;
+        }
+        if !library.items.is_empty() {
+            let mut choices = vec![Entry::new(Pick::default(), tl!("New preset"))];
+            choices.extend(library.items.iter().map(|s| Entry::new(Pick::User(s.name.clone()), s.name.clone())));
+            if let Some(pick) = picker(ui, tl!("Saved preset"), editor.preset.clone(), &choices) {
+                editor.preset = pick;
+                editor.library.pick(library, &editor.preset);
+            }
         }
         let existing = library.get(&editor.preset);
         let form = &mut editor.library;

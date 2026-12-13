@@ -1,26 +1,31 @@
 //! Drawing and symmetry share the dock but select independent document objects.
 //! All document edits, including conversions from ordinary paths, go through commands.
 use super::{
-    Bind, Button, Checkbox, Document, Entry, Field, IconButton, IconId, LayerContent, LayerId, NumberField, PhotocraftApp, Row, Section, Select, Text,
-    TextField, Value, json, picker, report, with_env,
+    Bind, Button, Checkbox, Document, Entry, Field, IconButton, IconId, LayerContent, LayerId, NumberField, PhotocraftApp, Row, Section, Select, SplitButton,
+    Text, TextField, Value, json, picker, report, with_env,
 };
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use photocraft_doc::drawing::{DrawingRuler, MAX_RULERS};
 use photocraft_geom::drawing::{Geometry, Shape};
 
 mod controls;
+mod list;
 mod presets;
 #[cfg(test)]
 mod tests;
+mod workflow;
 
-use presets::{Library, Pick};
+use presets::{Label as _, Library, Pick};
 const PREFS: &str = "photocraft.drawing-presets";
 
 /// Only transient choices. The authoritative geometry remains in the document.
 #[derive(Clone, Default, PartialEq)]
 struct Editor {
     selected: String,
+    // Library management, creation and the selected guide are independent.
     preset: Pick,
+    last: Pick,
+    pending: Option<Box<workflow::Pending>>,
     target: Option<LayerId>,
     document: bool,
     path: String,
@@ -42,6 +47,7 @@ pub(super) fn version(app: &PhotocraftApp) -> (u64, u64) {
 
 enum Action {
     Set(Option<String>, Box<DrawingRuler>),
+    Preset(Option<String>, Box<DrawingRuler>),
     ChangeType(String, Shape),
     Remove(String),
     Adjust(String),
@@ -75,7 +81,21 @@ fn run(app: &mut PhotocraftApp, editor: &mut Editor, action: Action) -> Result<(
                 paint_tool(app)?;
             }
             app.run("ruler.set", p)?;
-            editor.selected = value.name;
+            if editor.selected != value.name {
+                editor.ratio = false;
+                editor.selected = value.name;
+            }
+        }
+        Action::Preset(old, value) => {
+            let origin = value.preset.clone();
+            run(app, editor, Action::Set(old, value))?;
+            if let Some(origin) = origin {
+                editor.last = origin.recipe;
+                if matches!(editor.last, Pick::User(_)) {
+                    editor.preset = editor.last.clone();
+                    editor.library.pick(&presets::read(app), &editor.preset);
+                }
+            }
         }
         Action::ChangeType(name, shape) => {
             app.run("ruler.set", json!({"name":name,"value":{"geometry":{"shape":shape}}}))?;
@@ -242,45 +262,8 @@ fn convert(ui: &mut egui::Ui, r: &DrawingRuler, action: &mut Option<Action>) {
     });
 }
 
-/// Only show an object selector when there is a choice of objects. The
-/// Type field always describes the selected guide, independent of Preset.
-fn current_ruler<'a>(ui: &mut egui::Ui, doc: &'a Document, editor: &mut Editor, action: &mut Option<Action>) -> Option<&'a DrawingRuler> {
-    let mut r = doc.drawing_rulers.iter().find(|r| r.name == editor.selected).or_else(|| doc.drawing_rulers.last())?;
-    if doc.drawing_rulers.len() > 1 {
-        let choices: Vec<_> = doc.drawing_rulers.iter().map(|r| Entry::new(r.name.clone(), r.name.clone())).collect();
-        if let Some(next) = picker(ui, tl!("Ruler"), r.name.clone(), &choices)
-            && let Some(selected) = doc.drawing_rulers.iter().find(|x| x.name == next)
-        {
-            r = selected;
-        }
-    }
-    if editor.selected != r.name {
-        editor.selected.clone_from(&r.name);
-        editor.ratio = false;
-    }
-    if r.geometry.custom.is_empty() {
-        let shapes = Shape::ALL.map(|s| Entry::new(s, tl!(s.label())));
-        Field::new(tl!("Type")).enabled(!r.locked).show(ui, |ui, _| {
-            let selected = Select::new(tl!("Type"), Bind::given(r.geometry.shape), &shapes).searchable().enabled(!r.locked).show(ui);
-            if let Some(&next) = selected.events.committed()
-                && next != r.geometry.shape
-            {
-                *action = Some(Action::ChangeType(r.name.clone(), next));
-            }
-        });
-    } else {
-        Field::new(tl!("Type")).show(ui, |ui, _| Text::new(tl!("Custom path")).show(ui));
-    }
-    Some(r)
-}
-
 fn panel(ui: &mut egui::Ui, st: &photocraft_engine::DocState, editor: &mut Editor, library: &Library, action: &mut Option<Action>) -> Option<presets::Change> {
     let doc = &st.doc;
-    let selected = current_ruler(ui, doc, editor, action);
-    if let Some(next) = library.picker(ui, &editor.preset) {
-        editor.preset = next;
-        editor.library.pick(library, &editor.preset);
-    }
     let layer = st.active_layer.and_then(|id| doc.layer(id));
     // A shape's path can be the source of a ruler, but the brush needs
     // a pixel layer. Keep it available after the user changes layers.
@@ -294,27 +277,26 @@ fn panel(ui: &mut egui::Ui, st: &photocraft_engine::DocState, editor: &mut Edito
             editor.document = document;
         }
     }
-    Row::new().show(ui, |ui, _| {
-        if button(ui, tl!("Add ruler"), doc.drawing_rulers.len() < MAX_RULERS) {
-            let mut r = library.make(&editor.preset, doc, None);
-            r.name = free_name(doc, &r.name);
-            r.owner = owner(editor, st);
-            *action = Some(Action::Set(None, Box::new(r)));
-        }
-        if let Some(old) = selected
-            && button(ui, tl!("Apply preset"), !old.locked)
-        {
-            let r = library.make(&editor.preset, doc, Some(old));
-            *action = Some(Action::Set(Some(old.name.clone()), Box::new(r)));
-        }
-    });
+    let choices = library.choices();
+    workflow::add(ui, st, editor, library, &choices, action);
+    let selected = list::show(ui, doc, editor, action);
+    if editor.pending.as_ref().is_some_and(|p| selected != Some(&p.original) || !library.available(&p.pick)) {
+        editor.pending = None;
+    }
     if let Some(old) = selected {
         let mut next = old.clone();
         with_env(
             ui,
             |env| env.id_salt = Some(egui::Id::unique(("drawing-ruler-properties", doc.id.0, &old.name))),
             |ui| {
-                controls::properties(ui, doc, &mut next, editor, action);
+                Section::new(tl!("Ruler properties")).initially_open(true).show(ui, |ui, _| {
+                    controls::identity(ui, &mut next);
+                    workflow::edit(ui, doc, old, editor, library, &choices, action);
+                    if !old.locked {
+                        controls::actions(ui, doc, &mut next, action);
+                    }
+                });
+                controls::properties(ui, &mut next, editor);
                 convert(ui, old, action);
             },
         );
@@ -362,10 +344,12 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, busy: bool, editi
         },
     );
     if !busy && let Some(action) = action {
+        state.pending = None;
         let result = run(app, &mut state, action);
         report(app, result);
     }
     if !busy && let Some(change) = change {
+        state.pending = None;
         let result = presets::apply(app, &mut state, &presets, change);
         report(app, result);
     }

@@ -6,8 +6,9 @@ repeat. You can use both features on the same artwork.
 
 ## Draw a gear
 
-1. Select the layer you want to paint on. In **Drawing**, set **Preset** to
-   **Gear**, check **Add to**, then click **Add ruler**.
+1. Select the layer you want to paint on. In **Drawing**, check **Add to**.
+   Open the arrow on **Add ruler** and choose **Gear**. The main button
+   repeats the last preset used in this document. It starts with **Line**.
 2. Set **Teeth**, **Inner radius**, **Tip width** and **Root width**.
    Use **Advanced** to round the corners or skew the teeth. Pin a setting
    to keep it visible when you turn Advanced off.
@@ -21,15 +22,28 @@ repeat. You can use both features on the same artwork.
 
 ## Change an existing ruler
 
-Choose a new **Type** above **Preset**, even with **Advanced** off. Switching
-from **Arc** to **Star** keeps the name, center, rotation, layer attachment,
-stroke settings and modifier stack. Undo restores the original arc.
-If you have several drawing rulers, use **Ruler** to select one first.
-Unlock a ruler before editing it. Custom paths use the path editor.
+Select a ruler in the list below **Add ruler**. The list groups guides by
+their layer or folder and puts document-wide guides under **Entire document**.
+Use the eye and lock in each row to show, hide, lock or unlock that guide.
 
-**Preset** chooses a starting configuration. **Add ruler** makes another
-guide. **Apply preset** loads the preset and its modifiers onto the selected
-guide. Choosing a preset alone leaves the current ruler unchanged.
+Under **Ruler properties**, two controls work with **Advanced** off.
+
+- **Type** changes the underlying shape. Switching from **Arc** to **Star**
+  keeps the name, center, rotation, layer attachment, stroke settings and
+  modifiers. Custom paths use the path editor instead.
+- **Preset** loads a complete setup onto this ruler. For example, choose
+  **Radial curve** to set up both the circular guide and the curved stroke.
+  A built-in shape preset returns the stroke to **Along ruler**. A personal
+  preset applies the settings you included when you saved it.
+
+Edit the number of teeth and **Gear** becomes **Gear (modified)**. If a
+preset would overwrite your edits, choose **Replace** to change the selected
+ruler, **Add as new ruler** to keep both on the same layer, or **Cancel** to
+leave the artwork alone. Choosing **Gear** again lets you reset the recipe.
+One Undo restores the previous guide. Moving, rotating or resizing alone
+keeps the preset label unless the preset includes those settings.
+Stroke, pin and appearance settings left out of a recipe stay independent.
+If switching presets would reset your custom values, you still get a choice.
 
 ## Geometry and modifiers
 
@@ -71,7 +85,7 @@ usual Shift behavior.
 
 **Snap** and **Show** work independently. A hidden ruler can still guide a
 stroke. **Lock** protects its parameters. Use **Ruler properties** to rename
-it or change its attachment, color and opacity.
+it or change its attachment. **Appearance** controls color and opacity.
 
 ## Layers and symmetry
 
@@ -110,9 +124,11 @@ dense outline or bypass a modifier if it exceeds the path limit.
 ## Save and share
 
 Save the document as **.pcraft** to keep up to 64 editable guides with their
-own settings. Changing or removing a preset leaves existing documents intact.
+own settings. Each guide remembers its starting preset. If a personal preset
+is missing, the guide still works and the panel labels the preset unavailable.
 
-In **My presets**, organize presets by folder and favorite. Geometry and
+In **My presets**, use **Saved preset** to manage a recipe without applying
+it to the artwork. Organize presets by folder and favorite. Geometry and
 modifiers are always included. Under **Include in preset**, choose whether to
 save stroke settings, pinned controls, pixel size, position, rotation and
 appearance. Use **Import and export** to copy one preset or all presets as

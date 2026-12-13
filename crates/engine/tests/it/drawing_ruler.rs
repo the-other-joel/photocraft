@@ -41,7 +41,8 @@ fn owner_scope_move_and_round_trip() {
     line(&mut s);
     s.execute(
         "ruler.set",
-        json!({"name":"Line","value":{"owner":group,"pivot":[15,5],"constraint":{"parallel":true},"geometry":{"modifiers":[{"kind":"twist","amount":45.0}]}}}),
+        json!({"name":"Line","value":{"owner":group,"pivot":[15,5],"constraint":{"parallel":true},
+        "preset":{"recipe":{"user":"Ribs"},"size":40},"geometry":{"modifiers":[{"kind":"twist","amount":45.0}]}}}),
     )
     .unwrap();
     let st = s.active().unwrap();
@@ -50,6 +51,7 @@ fn owner_scope_move_and_round_trip() {
     s.execute("layer.translate", json!({"layer":group,"dx":10,"dy":-5})).unwrap();
     let doc = &s.active().unwrap().doc;
     let r = &doc.drawing_rulers[0];
+    assert!(r.preset.is_some());
     assert_eq!(r.geometry.center, [40., 35.]);
     assert_eq!(r.pivot, Some([25., 0.]));
     let bytes = photocraft_format::save_to_bytes(doc, &Default::default()).unwrap();

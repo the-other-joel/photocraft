@@ -93,3 +93,88 @@ fn invalid_or_oversize_recipes_fail_before_any_import() {
     assert!(decode(&" ".repeat(MAX_BYTES + 1)).is_err());
     assert!(decode(r#"{"version":2,"presets":[]}"#).is_err());
 }
+
+#[test]
+fn placement_and_switching_presets_respect_the_settings_owned_by_each_recipe() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width":128, "height":96})).unwrap();
+    let doc = &session.active().unwrap().doc;
+    let mut library = Library::default();
+    let gear = Pick::Shape(Shape::Gear);
+    let mut r = library.make(&gear, doc, None);
+    r.geometry.width *= 2.;
+    r.geometry.height *= 3.;
+    r.geometry.center[0] += 14.;
+    r.geometry.rotation = 57.;
+    r.name = "Clock".into();
+    r.enabled = false;
+    r.visible = false;
+    r.basis = [1., 0.2, 0., 1.];
+    assert_eq!(library.current(&r).0, Some(gear.clone()));
+    let rays = library.make(&Pick::Curves, doc, Some(&r));
+    assert!(!library.loses_edits(&r, &rays));
+    assert_eq!(rays.geometry.center, r.geometry.center);
+    assert_eq!(rays.geometry.rotation, r.geometry.rotation);
+    assert_eq!(rays.basis, r.basis);
+    assert_eq!(rays.name, r.name);
+    assert!(!rays.visible && !rays.enabled);
+    let plain = library.make(&gear, doc, Some(&rays));
+    assert_eq!(plain.constraint, Constraint::default());
+    assert_eq!(library.current(&plain).0, Some(gear.clone()));
+    r.geometry.count += 2;
+    assert_eq!(library.current(&r).1, "Gear (modified)");
+    assert!(library.loses_edits(&r, &rays));
+    let mut saved = Saved {
+        name: "Clockwork".into(),
+        folder: String::new(),
+        favorite: false,
+        ruler: r.clone(),
+        options: Options { size: true, stroke: false, ..Default::default() },
+    };
+    saved.normalize().unwrap();
+    assert!(saved.ruler.preset.is_none());
+    library.items.push(saved);
+    let user = Pick::User("Clockwork".into());
+    let mut custom = library.make(&user, doc, Some(&r));
+    assert_eq!(library.current(&custom).0, Some(user.clone()));
+    custom.geometry.width *= 1.25;
+    assert!(library.loses_edits(&custom, &plain));
+    let mut stroke = plain.clone();
+    stroke.constraint.strength = 0.65;
+    let keep = library.make(&user, doc, Some(&stroke));
+    assert!(!library.loses_edits(&stroke, &keep));
+    assert_eq!(keep.constraint, stroke.constraint);
+    assert_eq!(library.current(&keep).0, Some(user.clone()));
+    let mut painted = keep.clone();
+    painted.constraint.strength = 0.4;
+    let reset = library.make(&gear, doc, Some(&painted));
+    assert!(library.loses_edits(&painted, &reset));
+    assert!(!library.loses_edits(&painted, &library.make(&user, doc, Some(&painted))));
+    library.items.clear();
+    assert!(library.current(&custom).0.is_none());
+    assert!(library.loses_edits(&custom, &plain));
+}
+
+#[test]
+fn saving_a_modified_guide_changes_its_recipe_without_replacing_its_geometry() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width":180,"height":120})).unwrap();
+    let mut state = super::super::Editor { selected: "Wheel".into(), ..Default::default() };
+    let initial = read(&app);
+    let mut gear = initial.make(&Pick::Shape(Shape::Gear), &app.session.active().unwrap().doc, None);
+    gear.name.clone_from(&state.selected);
+    gear.geometry.count = 24;
+    app.run("ruler.set", json!({"value":gear})).unwrap();
+    assert_eq!(initial.current(&gear).1, "Gear (modified)");
+    state.library.name = "Turbine gear".into();
+    apply(&mut app, &mut state, &initial, Change::Save(Box::new(gear.clone()))).unwrap();
+    let saved = read(&app);
+    let r = &app.session.active().unwrap().doc.drawing_rulers[0];
+    assert_eq!(saved.current(r).0, Some(Pick::User("Turbine gear".into())));
+    assert_eq!(r.geometry, gear.geometry);
+    assert_eq!(r.name, gear.name);
+    app.run("ruler.set", json!({"name":"Wheel","value":{"geometry":{"count":12}}})).unwrap();
+    assert_eq!(saved.current(&app.session.active().unwrap().doc.drawing_rulers[0]).1, "Turbine gear (modified)");
+    assert!(app.session.undo());
+    assert_eq!(saved.current(&app.session.active().unwrap().doc.drawing_rulers[0]).0, Some(state.preset));
+}

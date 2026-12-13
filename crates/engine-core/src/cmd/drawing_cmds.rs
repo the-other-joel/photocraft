@@ -220,6 +220,7 @@ fn from_path(s: &mut Session, p: &Value) -> Result<Value> {
     let source = path.subpaths.get(index).ok_or_else(|| err("No such contour"))?;
     let (geometry, source) = capture(source.clone())?;
     r.geometry = geometry;
+    r.preset = None;
     r.source = Some(source);
     r.basis = [1., 0., 0., 1.];
     r.visible = true;
