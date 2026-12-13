@@ -76,6 +76,43 @@ fn store(s: &mut Session, old: Option<&str>, r: DrawingRuler) -> Result<Value> {
     Ok(answer)
 }
 
+/// A Type edit keeps the guide in its frame. Seed parameters the old shape
+/// didn't use from the new shape, so an arc becomes a five-point star and
+/// a gear loses the flat tops of its teeth when switched to a star.
+fn change_shape(g: &mut Geometry, shape: Shape) {
+    use Shape::{Arc, Circle, Ellipse, Flower, Gear, Line, Polygon, Rectangle, RoundedRectangle, Star, Wave};
+
+    let previous = g.shape;
+    let from_path = !g.custom.is_empty();
+    let base = Geometry::preset(shape, g.center, g.width);
+    g.custom.clear();
+    g.shape = shape;
+    g.closed = base.closed;
+    if shape == Circle {
+        g.height = g.width;
+    } else if !from_path && matches!(previous, Line | Wave | Circle) {
+        // Length and diameter don't encode a separate height.
+        g.height = base.height;
+    }
+    if matches!(shape, Arc | Circle | Ellipse) {
+        g.start = base.start;
+        g.sweep = base.sweep;
+    }
+    if matches!(shape, Polygon | Star | Gear | Flower) && !matches!(previous, Polygon | Star | Gear | Flower) {
+        g.count = base.count;
+    }
+    if matches!(shape, Star | Gear | Flower) && !matches!(previous, Star | Gear | Flower) {
+        g.inner = base.inner;
+    }
+    if matches!(shape, Star | Gear) {
+        g.tip = base.tip;
+        g.root = base.root;
+    }
+    if shape == Rectangle || (shape == RoundedRectangle && g.corner == 0.) {
+        g.corner = base.corner;
+    }
+}
+
 // Start with the chosen preset, then overlay only the provided parameters.
 // A saved full recipe always wins over defaults, even after a preset changes.
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
@@ -95,7 +132,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         && id != base.geometry.shape.id()
     {
         let shape = Shape::from_id(id).ok_or_else(|| err("Unknown drawing ruler shape"))?;
-        base.geometry = Geometry::preset(shape, base.geometry.center, base.geometry.width);
+        change_shape(&mut base.geometry, shape);
         base.source = None;
     }
     if fields.get("geometry").is_some_and(|v| v.get("custom").is_some()) && !fields.contains_key("source") {

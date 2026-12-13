@@ -1,9 +1,9 @@
-//! The dockable Symmetry Rulers panel. A ruler's saved path is the shared
+//! The dockable Rulers panel. A symmetry ruler's saved path is the shared
 //! selection in this panel, Layers and Paths, including its transform handles.
 use craft::behavior::{IconId, Value as Choice};
 use craft::ui::buttons::{Button, IconButton, SplitButton};
 use craft::ui::choice::{Checkbox, Segmented};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
@@ -367,7 +367,7 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let busy = !can_edit(app);
     let (mut drawing, _, _, editing) = panel_key(app);
     let tabs = [Entry::new(false, tl!("Symmetry")), Entry::new(true, tl!("Drawing"))];
-    if let Some(next) = Segmented::new(tl!("Ruler type"), Bind::given(drawing), &tabs).enabled(!editing).show(ui).value().copied()
+    if let Some(next) = Segmented::new(tl!("Ruler view"), Bind::given(drawing), &tabs).sizing(Sizing::FillWidth).enabled(!editing).show(ui).value().copied()
         && drawing != next
     {
         drawing = next;

@@ -1,13 +1,13 @@
 # Drawing rulers
 
 Open **Window > Rulers** and select **Drawing**. A drawing ruler guides the
-Brush, Pencil and Eraser. The **Symmetry** tab controls which marks repeat.
-You can use both tabs on the same artwork.
+Brush, Pencil and Eraser. Switch to **Symmetry** to control which marks
+repeat. You can use both features on the same artwork.
 
 ## Draw a gear
 
-1. Select the layer you want to paint on. In **Drawing**, pick **Gear**,
-   check **Add to**, then click **Add ruler**.
+1. Select the layer you want to paint on. In **Drawing**, set **Preset** to
+   **Gear**, check **Add to**, then click **Add ruler**.
 2. Set **Teeth**, **Inner radius**, **Tip width** and **Root width**.
    Use **Advanced** to round the corners or skew the teeth. Pin a setting
    to keep it visible when you turn Advanced off.
@@ -19,17 +19,25 @@ You can use both tabs on the same artwork.
    from pivot** and start the next stroke inside the gear.
 5. Open **My presets**, enter a name and choose **Save as new**.
 
+## Change an existing ruler
+
+Choose a new **Type** above **Preset**, even with **Advanced** off. Switching
+from **Arc** to **Star** keeps the name, center, rotation, layer attachment,
+stroke settings and modifier stack. Undo restores the original arc.
+If you have several drawing rulers, use **Ruler** to select one first.
+Unlock a ruler before editing it. Custom paths use the path editor.
+
 **Preset** chooses a starting configuration. **Add ruler** makes another
-guide. **Apply preset** changes the selected one. The **Ruler** picker
-switches between guides already in the document.
+guide. **Apply preset** loads the preset and its modifiers onto the selected
+guide. Choosing a preset alone leaves the current ruler unchanged.
 
 ## Geometry and modifiers
 
 The shape presets include line, arc, circle, ellipse, rectangle, rounded
 rectangle, polygon, star, gear, spiral, wave and flower. **Parallel lines**,
 **Concentric circles**, **Radial line** and **Radial curve** set up common
-combinations of shape and stroke settings. Use **Advanced > Base shape** to
-change a parametric shape while keeping the modifier stack.
+combinations of shape and stroke settings. **Advanced** reveals additional
+settings for the current shape and stroke mode.
 
 The stack runs from top to bottom in the ruler's local coordinates. Add a
 modifier more than once, reorder it with **Up** and **Down**, or uncheck it

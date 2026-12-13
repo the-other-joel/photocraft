@@ -158,3 +158,44 @@ fn canvas_resize_keeps_a_circular_guide_aligned_under_nonuniform_scaling() {
         assert!((q[0] - 2. * p[0]).hypot(q[1] - 0.5 * p[1]) < 1e-6);
     }
 }
+
+#[test]
+fn changing_type_preserves_the_guide_and_undo_restores_the_original_arc() {
+    let mut s = session();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.execute(
+        "ruler.set",
+        json!({"value":{"name":"Canopy","owner":id.0,"pivot":[38,28],
+        "geometry":{"shape":"arc","center":[40,32],"width":60,"height":30,"rotation":35,"sweep":210,
+                    "modifiers":[{"kind":"twist","amount":25}]},
+        "constraint":{"parallel":true,"strength":0.7}}}),
+    )
+    .unwrap();
+    let before = s.active().unwrap().doc.drawing_rulers[0].clone();
+    let set_type = |s: &mut Session, shape: &str| {
+        s.execute("ruler.set", json!({"name":"Canopy","value":{"geometry":{"shape":shape}}})).unwrap();
+        let rulers = &s.active().unwrap().doc.drawing_rulers;
+        assert_eq!(rulers.len(), 1);
+        rulers[0].clone()
+    };
+    let star = set_type(&mut s, "star");
+    assert_eq!(star.name, before.name);
+    assert_eq!(star.owner, before.owner);
+    assert_eq!(star.constraint, before.constraint);
+    assert_eq!(star.pivot, before.pivot);
+    assert_eq!(star.geometry.center, before.geometry.center);
+    assert_eq!(star.geometry.width, before.geometry.width);
+    assert_eq!(star.geometry.height, before.geometry.height);
+    assert_eq!(star.geometry.rotation, before.geometry.rotation);
+    assert_eq!(star.geometry.modifiers, before.geometry.modifiers);
+    assert!(star.geometry.closed);
+    assert_ne!(star.outline().unwrap(), before.outline().unwrap());
+    assert!(s.undo());
+    assert_eq!(s.active().unwrap().doc.drawing_rulers, [before]);
+    assert!(s.redo());
+    let gear = set_type(&mut s, "gear");
+    assert_ne!(star.outline().unwrap(), gear.outline().unwrap());
+    assert_eq!(star.outline().unwrap(), set_type(&mut s, "star").outline().unwrap());
+    let rounded = set_type(&mut s, "roundedRectangle");
+    assert_ne!(rounded.outline().unwrap(), set_type(&mut s, "rectangle").outline().unwrap());
+}

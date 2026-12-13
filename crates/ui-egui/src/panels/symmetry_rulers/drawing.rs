@@ -1,8 +1,8 @@
 //! Drawing and symmetry share the dock but select independent document objects.
 //! All document edits, including conversions from ordinary paths, go through commands.
 use super::{
-    Bind, Button, Checkbox, Document, Entry, Field, IconButton, IconId, LayerContent, LayerId, NumberField, PhotocraftApp, Row, Section, Text, TextField,
-    Value, json, picker, report, with_env,
+    Bind, Button, Checkbox, Document, Entry, Field, IconButton, IconId, LayerContent, LayerId, NumberField, PhotocraftApp, Row, Section, Select, Text,
+    TextField, Value, json, picker, report, with_env,
 };
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use photocraft_doc::drawing::{DrawingRuler, MAX_RULERS};
@@ -42,6 +42,7 @@ pub(super) fn version(app: &PhotocraftApp) -> (u64, u64) {
 
 enum Action {
     Set(Option<String>, Box<DrawingRuler>),
+    ChangeType(String, Shape),
     Remove(String),
     Adjust(String),
     Pen(&'static str),
@@ -75,6 +76,9 @@ fn run(app: &mut PhotocraftApp, editor: &mut Editor, action: Action) -> Result<(
             }
             app.run("ruler.set", p)?;
             editor.selected = value.name;
+        }
+        Action::ChangeType(name, shape) => {
+            app.run("ruler.set", json!({"name":name,"value":{"geometry":{"shape":shape}}}))?;
         }
         Action::Remove(name) => {
             app.run("ruler.remove", json!({"name":name}))?;
@@ -238,20 +242,41 @@ fn convert(ui: &mut egui::Ui, r: &DrawingRuler, action: &mut Option<Action>) {
     });
 }
 
-fn panel(ui: &mut egui::Ui, st: &photocraft_engine::DocState, editor: &mut Editor, library: &Library, action: &mut Option<Action>) -> Option<presets::Change> {
-    let doc = &st.doc;
-    let current = doc.drawing_rulers.iter().find(|r| r.name == editor.selected).or_else(|| doc.drawing_rulers.last());
-    let mut selected = current;
-    if let Some(r) = current {
+/// Only show an object selector when there is a choice of objects. The
+/// Type field always describes the selected guide, independent of Preset.
+fn current_ruler<'a>(ui: &mut egui::Ui, doc: &'a Document, editor: &mut Editor, action: &mut Option<Action>) -> Option<&'a DrawingRuler> {
+    let mut r = doc.drawing_rulers.iter().find(|r| r.name == editor.selected).or_else(|| doc.drawing_rulers.last())?;
+    if doc.drawing_rulers.len() > 1 {
         let choices: Vec<_> = doc.drawing_rulers.iter().map(|r| Entry::new(r.name.clone(), r.name.clone())).collect();
-        if let Some(next) = picker(ui, tl!("Ruler"), r.name.clone(), &choices) {
-            selected = doc.drawing_rulers.iter().find(|x| x.name == next);
-        }
-        if let Some(value) = selected.filter(|value| value.name != editor.selected) {
-            editor.selected.clone_from(&value.name);
-            editor.ratio = false;
+        if let Some(next) = picker(ui, tl!("Ruler"), r.name.clone(), &choices)
+            && let Some(selected) = doc.drawing_rulers.iter().find(|x| x.name == next)
+        {
+            r = selected;
         }
     }
+    if editor.selected != r.name {
+        editor.selected.clone_from(&r.name);
+        editor.ratio = false;
+    }
+    if r.geometry.custom.is_empty() {
+        let shapes = Shape::ALL.map(|s| Entry::new(s, tl!(s.label())));
+        Field::new(tl!("Type")).enabled(!r.locked).show(ui, |ui, _| {
+            let selected = Select::new(tl!("Type"), Bind::given(r.geometry.shape), &shapes).searchable().enabled(!r.locked).show(ui);
+            if let Some(&next) = selected.events.committed()
+                && next != r.geometry.shape
+            {
+                *action = Some(Action::ChangeType(r.name.clone(), next));
+            }
+        });
+    } else {
+        Field::new(tl!("Type")).show(ui, |ui, _| Text::new(tl!("Custom path")).show(ui));
+    }
+    Some(r)
+}
+
+fn panel(ui: &mut egui::Ui, st: &photocraft_engine::DocState, editor: &mut Editor, library: &Library, action: &mut Option<Action>) -> Option<presets::Change> {
+    let doc = &st.doc;
+    let selected = current_ruler(ui, doc, editor, action);
     if let Some(next) = library.picker(ui, &editor.preset) {
         editor.preset = next;
         editor.library.pick(library, &editor.preset);

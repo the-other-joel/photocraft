@@ -78,37 +78,6 @@ fn dimensions(ui: &mut egui::Ui, g: &mut Geometry, ratio: &mut bool) {
     number(ui, tl!("Rotation (°)"), &mut g.rotation, -COORD, COORD);
 }
 
-/// Unlike applying a preset, changing only the generator keeps the stack
-/// and all shared parameters. A newly selected arc starts with a half sweep.
-fn generator(ui: &mut egui::Ui, g: &mut Geometry, extra: &mut Extras<'_>) {
-    if !g.custom.is_empty() {
-        Text::new(tl!("Custom path")).show(ui);
-    } else if extra.show("shape", tl!("Base shape")) {
-        let shapes = Shape::ALL.map(|s| Entry::new(s, tl!(s.label())));
-        if let Some(shape) = picker(ui, tl!("Base shape"), g.shape, &shapes) {
-            let base = Geometry::preset(shape, g.center, g.width);
-            g.shape = shape;
-            g.closed = base.closed;
-            if shape == Shape::Circle {
-                g.height = g.width;
-            }
-            if matches!(shape, Shape::Arc | Shape::Circle | Shape::Ellipse) {
-                g.start = base.start;
-                g.sweep = base.sweep;
-            }
-            if shape == Shape::RoundedRectangle && g.corner == 0. {
-                g.corner = base.corner;
-            }
-            if shape == Shape::Gear && g.tip == 0. && g.root == 0. {
-                g.tip = base.tip;
-                g.root = base.root;
-            }
-        }
-    } else {
-        Text::new(tl!(g.shape.label())).show(ui);
-    }
-}
-
 /// Collect only settings that apply to the selected shape and stroke mode.
 /// Keys are stable across languages. The labels can change freely.
 struct Extras<'a> {
@@ -321,7 +290,6 @@ pub(super) fn properties(ui: &mut egui::Ui, doc: &Document, r: &mut DrawingRuler
     check(ui, tl!("Advanced"), &mut editor.advanced);
     let mut extra = Extras { advanced: editor.advanced, pins: &mut r.pins, choices: vec![] };
     Section::new(tl!("Geometry")).initially_open(true).show(ui, |ui, _| {
-        generator(ui, &mut r.geometry, &mut extra);
         dimensions(ui, &mut r.geometry, &mut editor.ratio);
         parameters(ui, &mut r.geometry, &mut extra);
         if extra.show("center", tl!("Center position")) {

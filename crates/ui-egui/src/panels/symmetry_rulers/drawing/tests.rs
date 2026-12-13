@@ -60,7 +60,7 @@ fn custom_tools_share_the_path_editor_and_restore_the_guide_after_edits() {
 }
 
 #[test]
-fn drawing_rulers_can_be_created_and_locked_with_the_keyboard() {
+fn drawing_rulers_can_be_created_retyped_and_locked_in_place() {
     use egui::accesskit::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -76,6 +76,9 @@ fn drawing_rulers_can_be_created_and_locked_with_the_keyboard() {
     super::super::set_drawing_tab(h.state(), true);
     crate::panel_docking::show_panel(h.state_mut(), "symmetryRulers", Some(true)).unwrap();
     h.run_steps(8);
+    let symmetry = h.get_by_role_and_label(Role::RadioButton, "Symmetry").rect();
+    let drawing = h.get_by_role_and_label(Role::RadioButton, "Drawing").rect();
+    assert!((symmetry.width() - drawing.width()).abs() <= 1.);
     h.get_by_role_and_label(Role::Button, "Add ruler").focus();
     h.run_steps(2);
     h.key_press(egui::Key::Space);
@@ -83,10 +86,27 @@ fn drawing_rulers_can_be_created_and_locked_with_the_keyboard() {
     let st = h.state().session.active().unwrap();
     assert_eq!(st.doc.drawing_rulers.len(), 1);
     assert_eq!(st.doc.drawing_rulers[0].owner, st.active_layer);
+    let original = st.doc.drawing_rulers[0].clone();
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Ruler").is_none());
+    let ty = h.get_by_role_and_label(Role::ComboBox, "Type");
+    assert!(!ty.accesskit_node().is_disabled());
+    ty.click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::ListBoxOption, "Arc").click();
+    h.run_steps(5);
+    let rulers = &h.state().session.active().unwrap().doc.drawing_rulers;
+    assert_eq!(rulers.len(), 1);
+    assert_eq!(rulers[0].name, original.name);
+    assert_eq!(rulers[0].geometry.shape, Shape::Arc);
     h.get_by_role_and_label(Role::CheckBox, "Lock").focus();
     h.run_steps(2);
     h.key_press(egui::Key::Space);
     h.run_steps(4);
     assert!(h.state().session.active().unwrap().doc.drawing_rulers[0].locked);
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Type").accesskit_node().is_disabled());
     assert!(h.get_by_role_and_label(Role::Button, "Apply preset").accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::Button, "Add ruler").click();
+    h.run_steps(5);
+    assert_eq!(h.state().session.active().unwrap().doc.drawing_rulers.len(), 2);
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "Ruler").accesskit_node().is_disabled());
 }
