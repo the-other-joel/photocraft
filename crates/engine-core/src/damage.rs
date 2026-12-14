@@ -236,6 +236,7 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         guides: _,
         ruler_origin: _,
         drawing_rulers: _,
+        perspectives: _,
         selection: _,
         metadata: _,
         global_light,
@@ -390,6 +391,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         guides,
         ruler_origin,
         drawing_rulers,
+        perspectives,
         selection: _,
         metadata,
         global_light: _,
@@ -425,6 +427,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         && *guides == b.guides
         && *ruler_origin == b.ruler_origin
         && *drawing_rulers == b.drawing_rulers
+        && *perspectives == b.perspectives
         && *metadata == b.metadata
         && *paths == b.paths
         && *work_path == b.work_path

@@ -1,4 +1,6 @@
 use super::{Affine, DocState, Document, DrawingRuler, LayerId, Outline, Point, Track, same_transform, symmetry};
+use photocraft_doc::perspective::PerspectiveState;
+use photocraft_geom::perspective::Vanishing;
 use symmetry::StrokeSymmetry;
 
 fn eligible(doc: &Document, owner: Option<LayerId>, target: Option<LayerId>) -> bool {
@@ -30,11 +32,17 @@ fn mirrored(base: &Outline, a: Affine) -> Outline {
 }
 
 pub fn guides(st: &DocState) -> Vec<(&DrawingRuler, Outline)> {
+    guides_with(st, &st.doc.perspectives)
+}
+
+/// The on-canvas camera editor supplies a draft state so every linked guide
+/// previews the same camera without changing document history during a drag.
+pub fn guides_with<'a>(st: &'a DocState, perspective: &PerspectiveState) -> Vec<(&'a DrawingRuler, Outline)> {
     st.doc
         .drawing_rulers
         .iter()
         .filter(|r| r.visible && r.opacity > 0. && eligible(&st.doc, r.owner, st.active_layer))
-        .filter_map(|r| Some((r, r.outline().ok()?)))
+        .filter_map(|r| Some((r, r.projected_outline(perspective).ok()?)))
         .collect()
 }
 
@@ -42,7 +50,7 @@ pub fn reflected(st: &DocState) -> Vec<(&DrawingRuler, Outline)> {
     let mut out = vec![];
     let mut budget = 262144usize;
     for (r, base) in guides(st) {
-        for a in copies(st, st.active_layer, r.geometry.center) {
+        for a in copies(st, st.active_layer, center(r, &st.doc.perspectives)) {
             let Some(left) = budget.checked_sub(base.points.len()) else { return out };
             budget = left;
             out.push((r, mirrored(&base, a)))
@@ -52,7 +60,36 @@ pub fn reflected(st: &DocState) -> Vec<(&DrawingRuler, Outline)> {
 }
 
 pub fn start(st: &DocState, point: [f64; 2]) -> Option<Track> {
-    start_with_ruler(st, point).map(|(_, t)| t)
+    stroke_for_layer(st, st.active_layer, point).map(|(_, t)| t)
+}
+
+fn center(r: &DrawingRuler, state: &PerspectiveState) -> [f64; 2] {
+    r.projection(state).ok().flatten().and_then(|p| p.project(r.geometry.center)).unwrap_or(r.geometry.center)
+}
+
+/// A stroke has one constraint source. Merely opening a panel does not change
+/// this saved choice, and the selected axis stays fixed until pen-up.
+pub fn stroke_for_layer(st: &DocState, id: Option<LayerId>, point: [f64; 2]) -> Option<(Option<&DrawingRuler>, Track)> {
+    let state = &st.doc.perspectives;
+    if !state.draw_axes {
+        return start_for_layer(st, id, point).map(|(r, t)| (Some(r), t));
+    }
+    let plane = state.plane(state.active_plane?)?;
+    let setup = state.setup(plane.setup)?;
+    let directions: Vec<_> = (0..3)
+        .filter_map(|i| {
+            let vanishing = setup.camera.vanishing(plane.pose.axis(i))?;
+            Some(match vanishing {
+                Vanishing::Point(p) => Vanishing::Point(map_point(setup.canvas, p)),
+                Vanishing::Direction(p) => {
+                    let origin = map_point(setup.canvas, [0., 0.]);
+                    let end = map_point(setup.canvas, p);
+                    Vanishing::Direction([end[0] - origin[0], end[1] - origin[1]])
+                }
+            })
+        })
+        .collect();
+    Track::begin_axes(point, &directions, state.strength).map(|t| (None, t))
 }
 pub fn start_with_ruler(st: &DocState, point: [f64; 2]) -> Option<(&DrawingRuler, Track)> {
     start_for_layer(st, st.active_layer, point)
@@ -63,12 +100,26 @@ pub fn start_for_layer(st: &DocState, id: Option<LayerId>, point: [f64; 2]) -> O
     // Newest guide wins exact ties. Use inverse rigid transforms for hit testing,
     // allocating a reflected outline only when the pointer is closer to it.
     for r in st.doc.drawing_rulers.iter().rev().filter(|r| r.enabled && eligible(&st.doc, r.owner, id)) {
-        let Ok(base) = r.outline() else { continue };
-        let maps = copies(st, id, r.geometry.center);
+        let Ok(base) = r.projected_outline(&st.doc.perspectives) else { continue };
+        let Ok(projector) = r.projection(&st.doc.perspectives) else { continue };
+        let source = if projector.is_some() { r.resolved_source_outline(&st.doc.perspectives).ok() } else { None };
+        let maps = copies(st, id, center(r, &st.doc.perspectives));
         for a in std::iter::once(Affine::IDENTITY).chain(maps) {
             let Some(inv) = a.inverse() else { continue };
-            let distance = base.acquisition_distance(map_point(inv, point), &r.constraint);
+            let at = map_point(inv, point);
+            let distance = match (&projector, &source) {
+                (Some(projector), Some(source)) => source.projected_acquisition_distance(projector, at, &r.constraint),
+                _ => base.acquisition_distance(at, &r.constraint),
+            };
             if distance >= best {
+                continue;
+            }
+            if let (Some(projection), Some(source)) = (&projector, &source) {
+                let Ok(projection) = projection.then(a) else { continue };
+                if let Some(track) = Track::begin_projected(source, r.pivot.unwrap_or(r.geometry.center), &r.constraint, point, &projection) {
+                    result = Some((r, track));
+                    best = distance;
+                }
                 continue;
             }
             let pivot = map_point(a, r.pivot.unwrap_or(r.geometry.center));

@@ -55,6 +55,7 @@ mod pasteboard_menu_separator_tests;
 #[cfg(test)]
 mod pasteboard_menu_tools_tests;
 pub mod patch_preview;
+pub(crate) mod perspective;
 pub mod quick_pick;
 mod raster_source;
 pub(crate) mod rectangle_classifier;

@@ -259,6 +259,7 @@ pub(super) fn show(ui: &mut egui::Ui, app: &PhotocraftApp, view: &CanvasView, cu
         || app.ui.transform.is_some()
         || app.ui.symmetry_transform.is_some()
         || super::drawing::editing(app)
+        || super::perspective::editing(app)
         || app.brush_resize.active()
         || (matches!(cursor, PaintedCursor::Hidden) && app.tip_cell.is_none())
     {

@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod drawing;
+pub mod perspective;
 pub mod symmetry;
 pub mod warp;
 

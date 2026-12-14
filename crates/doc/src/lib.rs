@@ -21,6 +21,7 @@ pub mod layer_tree;
 pub mod live_symmetry;
 pub mod mode;
 pub mod pattern;
+pub mod perspective;
 pub mod slices;
 pub mod text;
 pub mod text_styles;
@@ -1056,6 +1057,8 @@ pub struct Document {
     /// image's top-left) is the default.
     pub ruler_origin: [f64; 2],
     pub drawing_rulers: Vec<drawing::DrawingRuler>,
+    /// Shared perspective cameras, planes and the active stroke target.
+    pub perspectives: perspective::PerspectiveState,
     /// Active selection as a grayscale coverage surface (None = no selection).
     pub selection: Option<Surface>,
     pub metadata: Metadata,
@@ -1165,6 +1168,7 @@ impl Document {
             guides: Guides::default(),
             ruler_origin: [0.0, 0.0],
             drawing_rulers: Vec::new(),
+            perspectives: perspective::PerspectiveState::default(),
             selection: None,
             metadata: Metadata::default(),
             global_light: GlobalLight::default(),

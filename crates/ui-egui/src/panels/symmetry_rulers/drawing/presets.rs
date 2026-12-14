@@ -70,6 +70,8 @@ impl Saved {
         }
         let r = &mut self.ruler;
         r.preset = None;
+        // A recipe is portable. An instance keeps its own document's plane.
+        r.perspective = None;
         r.name.clone_from(&self.name);
         r.owner = None;
         r.visible = true;

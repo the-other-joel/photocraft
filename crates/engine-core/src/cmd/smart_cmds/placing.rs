@@ -327,7 +327,18 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
         let shifts: Vec<_> = sub.layers.iter().map(|l| (l.id, -b.x0, -b.y0)).collect();
         crate::transform_cmds::owned_rulers::translate(&mut sub, &shifts)?;
     }
+    let crop = Affine::translate(-f64::from(b.x0), -f64::from(b.y0));
+    let uncrop = Affine::translate(f64::from(b.x0), f64::from(b.y0));
+    for setup in &mut sub.perspectives.setups {
+        setup.canvas = setup.canvas.then(&crop);
+    }
+    for binding in sub.drawing_rulers.iter_mut().filter_map(|r| r.perspective.as_mut()) {
+        // The owned-ruler translation already moved the shape. Move its shared
+        // camera too, and compensate that change in the layer placement.
+        binding.canvas = uncrop.then(&binding.canvas);
+    }
     sub.size = Size::new(b.width(), b.height());
+    sub.perspectives.check(&sub.drawing_rulers).map_err(other)?;
     let bytes = encode_source(&sub)?;
     // The encoded native document is non-SVG; match the classified render/bounds path.
     cache_put(

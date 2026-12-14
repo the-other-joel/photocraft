@@ -98,6 +98,7 @@ enum Action {
     Path(String),
     Selection(String),
     Symmetry(String),
+    Perspective(&'static str, Value),
 }
 
 fn tool(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
@@ -182,6 +183,9 @@ fn run(app: &mut PhotocraftApp, editor: &mut Editor, action: Action) -> Result<(
         Action::Symmetry(name) => {
             app.run("ruler.toSymmetry", json!({"name":name}))?;
             super::set_drawing_tab(app, false);
+        }
+        Action::Perspective(command, params) => {
+            app.run(command, params)?;
         }
     }
     Ok(())
@@ -324,6 +328,7 @@ fn panel(ui: &mut egui::Ui, st: &photocraft_engine::DocState, editor: &mut Edito
     }
     let choices = library.choices();
     workflow::add(ui, st, editor, library, &choices, action);
+    super::perspective::creation_note(ui, doc);
     let selected = list::show(ui, doc, editor, action);
     if editor.pending.as_ref().is_some_and(|p| selected != Some(&p.original) || !library.available(&p.pick)) {
         editor.pending = None;
@@ -346,6 +351,9 @@ fn panel(ui: &mut egui::Ui, st: &photocraft_engine::DocState, editor: &mut Edito
                         controls::actions(ui, doc, &mut next, action);
                     }
                 });
+                if let Some((command, params)) = super::perspective::attachment(ui, doc, old) {
+                    *action = Some(Action::Perspective(command, params));
+                }
                 controls::properties(ui, &mut next, editor, &mut edit);
                 convert(ui, old, action);
             },

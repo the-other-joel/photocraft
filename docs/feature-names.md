@@ -18,8 +18,10 @@ The catalog cleanup removes 136 dormant rows for branded composer labels, PDF pr
 
 ## Symmetry Rulers
 
-The **Rulers** panel has two tabs. [Drawing](drawing-rulers.md) guides
-strokes along editable shapes and paths. **Symmetry** manages painting mirrors. **Owner** determines
+The **Rulers** panel has three tabs. [Drawing](drawing-rulers.md) guides
+strokes along editable shapes and paths. **Symmetry** manages painting mirrors.
+[Perspective](perspective-rulers.md) manages shared views and working planes.
+**Owner** determines
 which layer or folder carries the ruler when transformed. **Parent** determines
 which ruler reflects its marks. See [Painting with nested rulers](brush-parity.md#painting-with-nested-rulers).
 
@@ -28,6 +30,16 @@ which ruler reflects its marks. See [Painting with nested rulers](brush-parity.m
 reflections** lets the Move tool reach the source through a reflection.
 **Make independent** gives separated copies their own embedded contents.
 See [Live symmetry on folders and Smart Objects](symmetry-rulers.md#live-symmetry-on-folders-and-smart-objects).
+
+## Perspective rulers
+
+**Perspective setup** names a shared view. **Working plane** names a surface
+on which drawing rulers keep their editable recipes. **One point**, **Two
+point** and **Three point** describe starting orientations of the same linear
+view. **Draw perspective axes** chooses strokes along the active plane's
+directions. **Use perspective for new rulers** describes automatic assignment;
+**Draw along rulers** returns to the existing drawing-outline constraint.
+These descriptive names belong to PhotoCraft's Rulers panel.
 
 ## Drawing colors and freehand fills
 

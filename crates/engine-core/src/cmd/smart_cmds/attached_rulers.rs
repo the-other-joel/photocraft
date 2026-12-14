@@ -171,6 +171,7 @@ pub(super) fn embed(doc: &Document, sub: &mut Document) -> Result<()> {
         _ => None,
     };
     sub.drawing_rulers = doc.drawing_rulers.iter().filter(|r| r.owner != outer && r.owner.is_some_and(|id| sub.layer(id).is_some())).cloned().collect();
+    sub.perspectives = doc.perspectives.clone();
     sub.paths =
         doc.paths.iter().filter(|path| rule(path).is_some_and(|r| !stays(r, outer) && r.owner.is_some_and(|id| sub.layer(id).is_some()))).cloned().collect();
     let moving: HashSet<_> = sub.paths.iter().map(|p| p.name.clone()).collect();
@@ -261,8 +262,10 @@ pub(super) fn unpack_drawing(
     old: LayerId,
     replacement: LayerId,
     mut drawings: Vec<DrawingRuler>,
+    perspectives: &photocraft_doc::perspective::PerspectiveState,
     placement: &super::Homography,
 ) -> Result<()> {
+    import_perspectives(&mut doc.perspectives, perspectives, &mut drawings)?;
     for r in &mut doc.drawing_rulers {
         if r.owner == Some(old) {
             r.owner = Some(replacement);
@@ -270,10 +273,55 @@ pub(super) fn unpack_drawing(
     }
     for r in &mut drawings {
         r.owner.get_or_insert(replacement);
-        let map = crate::symmetry_cmds::local_ruler_map(placement, r.geometry.center).ok_or_else(|| other("Drawing ruler transform is singular"))?;
+        let center = r.projection(&doc.perspectives).map_err(other)?.and_then(|p| p.project(r.geometry.center)).unwrap_or(r.geometry.center);
+        let map = crate::symmetry_cmds::local_ruler_map(placement, center).ok_or_else(|| other("Drawing ruler transform is singular"))?;
         r.transform(map).map_err(other)?;
+        r.projected_outline(&doc.perspectives).map_err(other)?;
     }
     insert_drawing(doc, drawings)
+}
+
+/// Imported sources have their own identity space. Share each imported plane
+/// among its rulers, while keeping it independent of another smart instance.
+fn import_perspectives(
+    destination: &mut photocraft_doc::perspective::PerspectiveState,
+    source: &photocraft_doc::perspective::PerspectiveState,
+    drawings: &mut [DrawingRuler],
+) -> Result<()> {
+    let mut planes = HashMap::new();
+    let mut setups = HashMap::new();
+    for ruler in drawings {
+        let Some(binding) = &mut ruler.perspective else { continue };
+        if let Some(&id) = planes.get(&binding.plane) {
+            binding.plane = id;
+            continue;
+        }
+        let old = source.plane(binding.plane).ok_or_else(|| other("The imported working plane is missing"))?;
+        let setup = if let Some(&id) = setups.get(&old.setup) {
+            id
+        } else {
+            let mut setup = source.setup(old.setup).ok_or_else(|| other("The imported perspective setup is missing"))?.clone();
+            setup.id = destination.next_id().map_err(other)?;
+            let mut count = 1;
+            let original = setup.name.clone();
+            while destination.setups.iter().any(|s| s.name == setup.name) {
+                let suffix = format!(" copy {count}");
+                setup.name = format!("{}{}", &original[..original.floor_char_boundary(256 - suffix.len())], suffix);
+                count += 1;
+            }
+            let id = setup.id;
+            destination.setups.push(setup);
+            setups.insert(old.setup, id);
+            id
+        };
+        let mut plane = old.clone();
+        plane.id = destination.next_id().map_err(other)?;
+        plane.setup = setup;
+        planes.insert(old.id, plane.id);
+        binding.plane = plane.id;
+        destination.planes.push(plane);
+    }
+    destination.check(&[]).map_err(other)
 }
 
 /// Put the source's rulers back in destination pixel space. A document-wide

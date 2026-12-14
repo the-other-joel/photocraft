@@ -2,6 +2,7 @@
 //! at pen-down. Its accumulated lengths distinguish branches at crossings. A sparse
 //! stream follows corners between samples instead of painting a chord through them.
 use super::{Constraint, EPS, MAX_COORDINATE, MAX_POINTS, Mode, Outline, Pt, add, cross, dot, len, normal, rotate, scale, sub, unit, valid};
+use crate::perspective::{Projection, Vanishing};
 use std::{collections::VecDeque, f64::consts::TAU};
 
 const MAX_TRACE: usize = 256;
@@ -44,6 +45,20 @@ impl Outline {
     /// extensions that are eligible at pen-down, without cloning a reflected guide.
     pub fn acquisition_distance(&self, p: Pt, c: &Constraint) -> f64 {
         self.acquire(p, c).map_or(f64::INFINITY, |h| h.distance)
+    }
+
+    /// Candidate ranking uses the same visible, projected endpoint extensions
+    /// as acquisition. An image-space extension could cross the plane's horizon
+    /// and claim strokes that belong to a different, nearer ruler.
+    pub fn projected_acquisition_distance(&self, projection: &Projection, p: Pt, c: &Constraint) -> f64 {
+        let Ok(base) = projection.outline(self) else { return f64::INFINITY };
+        if c.extend && c.mode == Mode::Along && !self.closed {
+            let mut extended = self.clone();
+            extended.extend();
+            projection.clip(&extended, p).map_or(f64::INFINITY, |path| path.distance(p))
+        } else {
+            base.distance(p)
+        }
     }
 
     fn acquire(&self, p: Pt, c: &Constraint) -> Option<Hit> {
@@ -292,6 +307,40 @@ impl Spoke {
     }
 }
 
+#[derive(Clone, Debug)]
+enum Pending {
+    Radial(Spoke),
+    ProjectedRadial { spoke: Spoke, projection: Projection },
+    Axes { origin: Pt, directions: Vec<Pt> },
+}
+
+/// Choose geometry in source coordinates before a camera projects the result.
+/// Screen acquisition limits and strength are deliberately handled by callers.
+fn constrained(mut path: Outline, hit: Hit, pivot: Pt, constraint: &Constraint, start: Pt) -> Option<(Outline, Option<Spoke>)> {
+    let mut pending = None;
+    match constraint.mode {
+        Mode::Along if constraint.parallel => {
+            path = if constraint.proportional { path.proportional(pivot, start)? } else { path.offset(hit, start) };
+        }
+        Mode::Along => {}
+        Mode::Perpendicular => path = path.perpendicular(hit),
+        Mode::Radial => {
+            let radius = path.points.iter().map(|&p| len(sub(p, pivot))).fold(EPS, f64::max);
+            let spoke = Spoke { pivot, radius, bend: constraint.bend.to_radians() };
+            if len(sub(start, pivot)) < EPS {
+                pending = Some(spoke);
+            } else {
+                path = spoke.guide(start);
+            }
+        }
+    }
+    path.clean();
+    if constraint.extend && constraint.mode == Mode::Along {
+        path.extend();
+    }
+    Some((path, pending))
+}
+
 /// One immutable trajectory for the stroke, with a moving position on it.
 /// Coordinates alone change. The caller retains pen channels and controls undo.
 #[derive(Clone, Debug)]
@@ -301,7 +350,7 @@ pub struct Track {
     last: Hit,
     raw: Pt,
     strength: f64,
-    pending: Option<Spoke>,
+    pending: Option<Pending>,
 }
 
 impl Track {
@@ -314,36 +363,52 @@ impl Track {
         }
         let mut path = outline.clone();
         path.clean();
-        let mut pending = None;
         let hit = path.acquire(start, constraint)?;
         if constraint.distance > 0.0 && hit.distance > constraint.distance {
             return None;
         }
-        match constraint.mode {
-            Mode::Along if constraint.parallel => {
-                path = if constraint.proportional { path.proportional(pivot, start)? } else { path.offset(hit, start) };
-            }
-            Mode::Along => {}
-            Mode::Perpendicular => path = path.perpendicular(hit),
-            Mode::Radial => {
-                let radius = path.points.iter().map(|&p| len(sub(p, pivot))).fold(EPS, f64::max);
-                let spoke = Spoke { pivot, radius, bend: constraint.bend.to_radians() };
-                if len(sub(start, pivot)) < EPS {
-                    pending = Some(spoke);
-                } else {
-                    path = spoke.guide(start);
-                }
-            }
+        let (path, pending) = constrained(path, hit, pivot, constraint, start)?;
+        Self::from_path(path, start, constraint.strength, pending.map(Pending::Radial))
+    }
+
+    /// Parallel, normal and radial guides are constructed on the ruler's
+    /// plane, then projected. Acquisition and stroke strength remain in pixels.
+    pub fn begin_projected(outline: &Outline, pivot: Pt, constraint: &Constraint, start: Pt, projection: &Projection) -> Option<Self> {
+        if !valid(start) || !valid(pivot) || constraint.check().is_err() || constraint.strength == 0.0 {
+            return None;
         }
+        let distance = outline.projected_acquisition_distance(projection, start, constraint);
+        if !distance.is_finite() || constraint.distance > 0. && distance > constraint.distance {
+            return None;
+        }
+        let local_start = projection.unproject(start)?;
+        let mut source = outline.clone();
+        source.clean();
+        let hit = source.acquire(local_start, constraint)?;
+        let (path, pending) = constrained(source, hit, pivot, constraint, local_start)?;
+        let path = projection.clip(&path, start)?;
+        let pending = pending.map(|spoke| Pending::ProjectedRadial { spoke, projection: *projection });
+        Self::from_path(path, start, constraint.strength, pending)
+    }
+
+    /// Start anywhere and select the nearest axis from the first movement.
+    /// That choice stays fixed until the caller ends the stroke.
+    pub fn begin_axes(start: Pt, axes: &[Vanishing], strength: f64) -> Option<Self> {
+        if !valid(start) || !(0.0..=1.0).contains(&strength) || strength == 0.0 {
+            return None;
+        }
+        let directions: Vec<_> = axes.iter().take(3).filter_map(|axis| axis.direction(start)).collect();
+        let path = axis_line(start, *directions.first()?);
+        Self::from_path(path, start, strength, Some(Pending::Axes { origin: start, directions }))
+    }
+
+    fn from_path(mut path: Outline, start: Pt, strength: f64, pending: Option<Pending>) -> Option<Self> {
         path.clean();
-        if constraint.extend && constraint.mode == Mode::Along {
-            path.extend();
-        }
         if !path.points.iter().copied().all(valid) {
             return None;
         }
         let last = path.closest(start)?;
-        let mut track = Self { path, lengths: Vec::new(), last, raw: start, strength: constraint.strength, pending };
+        let mut track = Self { path, lengths: Vec::new(), last, raw: start, strength, pending };
         track.measure();
         Some(track)
     }
@@ -422,13 +487,33 @@ impl Track {
         if !valid(p) {
             return self.raw;
         }
-        if let Some(spoke) = self.pending {
-            if len(sub(p, spoke.pivot)) < EPS {
-                return spoke.pivot;
-            }
-            let mut path = spoke.guide(p);
+        if let Some(pending) = &self.pending {
+            let (origin, path) = match pending {
+                Pending::Radial(spoke) => {
+                    if len(sub(p, spoke.pivot)) < EPS {
+                        return spoke.pivot;
+                    }
+                    (spoke.pivot, Some(spoke.guide(p)))
+                }
+                Pending::ProjectedRadial { spoke, projection } => {
+                    let Some(local) = projection.unproject(p) else { return self.raw };
+                    if len(sub(local, spoke.pivot)) < EPS {
+                        return self.raw;
+                    }
+                    (self.raw, projection.clip(&spoke.guide(local), self.raw))
+                }
+                Pending::Axes { origin, directions } => {
+                    if len(sub(p, *origin)) < 1. {
+                        return mix(p, *origin, self.strength);
+                    }
+                    let travel = unit(sub(p, *origin));
+                    let direction = directions.iter().max_by(|&&a, &&b| dot(travel, a).abs().total_cmp(&dot(travel, b).abs()));
+                    (*origin, direction.map(|&d| axis_line(*origin, d)))
+                }
+            };
+            let Some(mut path) = path else { return self.raw };
             path.clean();
-            let Some(hit) = path.closest(spoke.pivot) else { return self.raw };
+            let Some(hit) = path.closest(origin) else { return self.raw };
             self.last = hit;
             self.path = path;
             self.measure();
@@ -488,4 +573,18 @@ impl Track {
             out.truncate(MAX_TRACE - 1);
         }
     }
+}
+
+fn axis_line(origin: Pt, direction: Pt) -> Outline {
+    let mut lo = -MAX_COORDINATE;
+    let mut hi = MAX_COORDINATE;
+    for i in 0..2 {
+        if direction[i].abs() > EPS {
+            let a = (-8. * MAX_COORDINATE - origin[i]) / direction[i];
+            let b = (8. * MAX_COORDINATE - origin[i]) / direction[i];
+            lo = lo.max(a.min(b));
+            hi = hi.min(a.max(b));
+        }
+    }
+    Outline { points: vec![add(origin, scale(direction, lo)), add(origin, scale(direction, hi))], closed: false }
 }

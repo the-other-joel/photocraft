@@ -21,6 +21,7 @@ use crate::{PhotocraftApp, symmetry_ui};
 mod drawing;
 mod indicators;
 mod live;
+mod perspective;
 mod tree;
 pub(super) use indicators::Indicators;
 #[cfg(test)]
@@ -347,16 +348,20 @@ fn tab_id(app: &PhotocraftApp) -> egui::Id {
 }
 
 pub(crate) fn set_drawing_tab(app: &PhotocraftApp, drawing: bool) {
+    set_view(app, u8::from(drawing));
+}
+
+fn set_view(app: &PhotocraftApp, view: u8) {
     let id = tab_id(app);
-    app.ctx().data_mut(|d| d.insert_temp(id, drawing));
+    app.ctx().data_mut(|d| d.insert_temp(id, view));
     app.ctx().request_repaint();
 }
 
-pub(super) fn panel_key(app: &PhotocraftApp) -> (bool, u64, u64, bool) {
+pub(super) fn panel_key(app: &PhotocraftApp) -> (u8, u64, u64, bool, u64, bool) {
     let id = tab_id(app);
-    let drawing = app.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let view = app.ctx().data(|d| d.get_temp::<u8>(id)).unwrap_or(0);
     let (revision, presets) = drawing::version(app);
-    (drawing, revision, presets, crate::canvas::drawing::editing(app))
+    (view, revision, presets, crate::canvas::drawing::editing(app), perspective::version(app), crate::canvas::perspective::editing(app))
 }
 
 pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -365,15 +370,24 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     };
     let busy = !can_edit(app);
-    let (mut drawing, _, _, editing) = panel_key(app);
-    let tabs = [Entry::new(false, tl!("Symmetry")), Entry::new(true, tl!("Drawing"))];
-    if let Some(next) = Segmented::new(tl!("Ruler view"), Bind::given(drawing), &tabs).sizing(Sizing::FillWidth).enabled(!editing).show(ui).value().copied()
-        && drawing != next
+    let (mut view, _, _, editing, _, perspective_editing) = panel_key(app);
+    let tabs = [Entry::new(0_u8, tl!("Symmetry")), Entry::new(1, tl!("Drawing")), Entry::new(2, tl!("Perspective"))];
+    if let Some(next) = Segmented::new(tl!("Ruler view"), Bind::given(view), &tabs)
+        .sizing(Sizing::FillWidth)
+        .enabled(!editing && !perspective_editing)
+        .show(ui)
+        .value()
+        .copied()
+        && view != next
     {
-        drawing = next;
-        set_drawing_tab(app, next);
+        view = next;
+        set_view(app, next);
     }
-    if drawing || editing {
+    if perspective_editing || (view == 2 && !editing) {
+        perspective::show(app, ui, busy, perspective_editing);
+        return;
+    }
+    if view == 1 || editing {
         drawing::show(app, ui, busy, editing);
         return;
     }

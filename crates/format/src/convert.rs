@@ -271,6 +271,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         guides: d.guides.clone(),
         ruler_origin: d.ruler_origin,
         drawing_rulers: d.drawing_rulers.clone(),
+        perspectives: d.perspectives.clone(),
         selection: d.selection.as_ref().map(|s| surface_m(s, sink)),
         metadata: MetadataM {
             import_conversion,
@@ -695,6 +696,7 @@ impl Loader<'_> {
             md.psd_global_blocks.push((key4(s)?, key4(k)?, self.fetch.blob(h)?));
         }
         photocraft_doc::drawing::check_set(&m.drawing_rulers).map_err(FormatError::corrupt)?;
+        m.perspectives.check(&m.drawing_rulers).map_err(FormatError::corrupt)?;
         let mut drawing_rulers = m.drawing_rulers.clone();
         for r in &mut drawing_rulers {
             if let Some(owner) = r.owner {
@@ -778,6 +780,7 @@ impl Loader<'_> {
             guides: m.guides.clone(),
             ruler_origin: m.ruler_origin,
             drawing_rulers,
+            perspectives: m.perspectives.clone(),
             selection: self.opt_surface(&m.selection)?,
             metadata: md,
             global_light: m.global_light,

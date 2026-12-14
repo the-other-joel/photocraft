@@ -10,6 +10,7 @@ use craft::ui::contract::Show as _;
 use craft::ui::primitives::Draw;
 use craft::ui::runtime::{env::Env, frame::request_repaint};
 use photocraft_geom::drawing::Shape;
+use photocraft_geom::perspective::Projection;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -24,7 +25,7 @@ pub(crate) struct Edit {
 }
 
 pub(crate) fn begin_edit(app: &mut PhotocraftApp, name: &str) -> Result<(), String> {
-    if app.ui.transform.is_some() || app.ui.symmetry_transform.is_some() || super::super::tools::in_gesture(app) {
+    if app.ui.transform.is_some() || app.ui.symmetry_transform.is_some() || super::super::perspective::editing(app) || super::super::tools::in_gesture(app) {
         return Err(tl!("Finish the current gesture or transform before adjusting a drawing ruler.").to_owned());
     }
     let Some(st) = app.session.active() else { return Err(tl!("Open a document to adjust a drawing ruler.").to_owned()) };
@@ -100,7 +101,7 @@ fn frame(ruler: &DrawingRuler) -> Affine {
     Affine::new([a, b, c, d, x, y]) * Affine::rotate(ruler.geometry.rotation.to_radians())
 }
 
-fn handles(ruler: &DrawingRuler, view: &CanvasView) -> Handles {
+fn handles(ruler: &DrawingRuler, view: &CanvasView, projection: Option<&Projection>) -> Option<Handles> {
     let local = frame(ruler);
     let g = &ruler.geometry;
     let x = g.width / 2.;
@@ -110,14 +111,22 @@ fn handles(ruler: &DrawingRuler, view: &CanvasView) -> Handles {
         Shape::Circle if g.custom.is_empty() => x,
         _ => g.height / 2.,
     };
-    let center = local * Point::ORIGIN;
-    let top = local * Point::new(0., -y);
-    let knob = top + (local * Point::new(0., -1.) - center).normalize() * view.doc_len(28.);
-    let mut corners = vec![local * Point::new(-x, -y), local * Point::new(x, -y)];
-    if y > 0. {
-        corners.extend([local * Point::new(x, y), local * Point::new(-x, y)]);
+    let project = |p: Point| match projection {
+        Some(projection) => projection.project([p.x, p.y]).map(|p| Point::new(p[0], p[1])),
+        None => Some(p),
+    };
+    let center = project(local * Point::ORIGIN)?;
+    let top = project(local * Point::new(0., -y))?;
+    let direction = project(local * Point::new(0., -y - 1.))? - top;
+    if direction.hypot() <= 1e-10 {
+        return None;
     }
-    Handles { center, top, knob, corners }
+    let knob = top + direction.normalize() * view.doc_len(28.);
+    let mut corners = vec![project(local * Point::new(-x, -y))?, project(local * Point::new(x, -y))?];
+    if y > 0. {
+        corners.extend([project(local * Point::new(x, y))?, project(local * Point::new(-x, y))?]);
+    }
+    Some(Handles { center, top, knob, corners })
 }
 
 impl Handles {
@@ -141,6 +150,17 @@ fn translated([x, y]: [f64; 2], delta: Vec2) -> [f64; 2] {
 }
 
 impl Edit {
+    fn source_point(&self, point: Point) -> Option<Point> {
+        match self.draft.projection(&self.source.perspectives).ok()? {
+            Some(projection) => projection.unproject([point.x, point.y]).map(|p| Point::new(p[0], p[1])),
+            None => Some(point),
+        }
+    }
+
+    fn handles(&self, view: &CanvasView) -> Option<Handles> {
+        let projection = self.draft.projection(&self.source.perspectives).ok()?;
+        handles(&self.draft, view, projection.as_ref())
+    }
     pub(crate) fn valid(&self, app: &PhotocraftApp) -> bool {
         self.tool == app.ui.tool
             && app.ui.transform.is_none()
@@ -149,21 +169,23 @@ impl Edit {
     }
 
     pub(super) fn show(&self, ui: &mut egui::Ui, view: &CanvasView) {
-        let handles = handles(&self.draft, view);
+        let Some(handles) = self.handles(view) else { return };
         let side = view.doc_len(Env::of(ui).tokens.tokens().size.handle.md);
         let mut lines = vec![Line::new(handles.top, handles.knob).to_path(0.), Circle::new(handles.knob, side * 0.65).to_path(0.01)];
         for p in handles.corners {
             lines.push(Rect::from_center_size(p, Size::new(side, side)).to_path(0.));
         }
         lines.push(Circle::new(handles.center, side * 0.4).to_path(0.01));
-        if let Ok(outline) = self.draft.outline() {
+        if let Ok(outline) = self.draft.projected_outline(&self.source.perspectives) {
             lines.push(clipped(&outline, view).0);
         }
         SelectionOutline::solid(tl!("Adjust drawing ruler"), &lines).show_at(ui, view.rect);
     }
 
     fn move_to(&mut self, to: Point) {
+        let Some(to) = self.source_point(to) else { return };
         let Some(drag) = &self.drag else { return };
+        let previous = self.draft.clone();
         let g = &mut self.draft.geometry;
         match drag.handle {
             Handle::Move => {
@@ -197,16 +219,20 @@ impl Edit {
                 }
             }
         }
+        if self.draft.check().is_err() || self.draft.projected_outline(&self.source.perspectives).is_err() {
+            self.draft = previous;
+        }
     }
 }
 
 impl CanvasTool for Edit {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
-        let start = space.view.to_doc(pointer.pos);
-        let handles = handles(&self.draft, &space.view);
+        let canvas_start = space.view.to_doc(pointer.pos);
+        let Some(start) = self.source_point(canvas_start) else { return ToolAction::Ignored };
+        let Some(handles) = self.handles(&space.view) else { return ToolAction::Ignored };
         let reach = space.view.doc_len(cx.slop.max(10.));
-        let handle = handles.hit(start, reach);
+        let handle = handles.hit(canvas_start, reach);
         let g = &self.draft.geometry;
         let height = match g.shape {
             Shape::Wave if g.custom.is_empty() => 2. * g.amplitude.abs(),
@@ -252,9 +278,18 @@ impl CanvasTool for Edit {
             ToolKey::Kept(chord) if *chord == EDIT_KEYS[1] => self.done = Some(false),
             ToolKey::Nudge { direction, mods, .. } => {
                 if self.drag.is_none() {
-                    let delta = Vec2::new(f64::from(direction.x), f64::from(direction.y)) * if mods.shift { 10. } else { 1. };
+                    let mut delta = Vec2::new(f64::from(direction.x), f64::from(direction.y)) * if mods.shift { 10. } else { 1. };
+                    if let Ok(Some(projection)) = self.draft.projection(&self.source.perspectives) {
+                        let Some(at) = projection.project(self.draft.geometry.center) else { return true };
+                        let Some(next) = projection.unproject([at[0] + delta.x, at[1] + delta.y]) else { return true };
+                        delta = Vec2::new(next[0] - self.draft.geometry.center[0], next[1] - self.draft.geometry.center[1]);
+                    }
+                    let previous = self.draft.clone();
                     self.draft.geometry.center = translated(self.draft.geometry.center, delta);
                     self.draft.pivot = self.draft.pivot.map(|p| translated(p, delta));
+                    if self.draft.check().is_err() || self.draft.projected_outline(&self.source.perspectives).is_err() {
+                        self.draft = previous;
+                    }
                 }
             }
             _ => return false,
@@ -267,8 +302,8 @@ impl CanvasTool for Edit {
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let (Some(space), Some(pointer)) = (cx.space(), cx.pointer) else { return Cursor::System(CursorIcon::Move) };
         let view = &space.view;
-        let handle =
-            self.drag.as_ref().map_or_else(|| handles(&self.draft, view).hit(view.to_doc(pointer.pos), view.doc_len(cx.slop.max(10.))), |drag| drag.handle);
+        let Some(handles) = self.handles(view) else { return Cursor::System(CursorIcon::Move) };
+        let handle = self.drag.as_ref().map_or_else(|| handles.hit(view.to_doc(pointer.pos), view.doc_len(cx.slop.max(10.))), |drag| drag.handle);
         Cursor::System(match handle {
             Handle::Move => CursorIcon::Move,
             Handle::Rotate if self.drag.is_some() => CursorIcon::Grabbing,
@@ -278,7 +313,7 @@ impl CanvasTool for Edit {
     }
 
     fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
-        let handles = handles(&self.draft, &cx.space()?.view);
+        let handles = self.handles(&cx.space()?.view)?;
         let mut access = ToolAccess::new(self.draft.name.clone())
             .description(tl!("Arrow keys move the ruler. Enter applies the change. Escape cancels it.").to_owned())
             .value(format!("{:.1}, {:.1} px", handles.center.x, handles.center.y))

@@ -87,6 +87,7 @@ pub(crate) struct CanvasTools {
     /// Brush, pencil, eraser, bucket and the other painting tools.
     pub(crate) paint: super::paint_tool::PaintState,
     pub(super) drawing: Option<super::drawing::Edit>,
+    pub(super) perspective_ruler: Option<super::perspective::Edit>,
     /// The Eyedropper, also the Alt stand-in of the painting tools that sample.
     pub(crate) eyedropper: super::eyedropper_tool::EyedropperState,
     /// Pen, Freeform, Curvature, Path Selection and the shape tools.
@@ -136,6 +137,7 @@ impl Default for CanvasTools {
             gesture_pick: GesturePick::Selected,
             paint: Default::default(),
             drawing: None,
+            perspective_ruler: None,
             eyedropper: Default::default(),
             vector: Default::default(),
             type_tool: Default::default(),
@@ -587,7 +589,10 @@ impl CanvasTools {
         if !in_gesture && here && self.drawing.as_ref().is_some_and(|edit| !edit.valid(app)) {
             self.drawing = None;
         }
-        (here || in_gesture) && self.drawing.is_some()
+        if !in_gesture && here && self.perspective_ruler.as_ref().is_some_and(|edit| !edit.valid(app)) {
+            self.perspective_ruler = None;
+        }
+        (here || in_gesture) && (self.drawing.is_some() || self.perspective_ruler.is_some())
     }
 }
 
@@ -707,6 +712,9 @@ fn with_rig<R>(
             if drawing_picked && let Some(edit) = tools.drawing.as_mut() {
                 break 'select edit as &mut dyn CanvasTool;
             }
+            if drawing_picked && let Some(edit) = tools.perspective_ruler.as_mut() {
+                break 'select edit as &mut dyn CanvasTool;
+            }
             match fam {
                 Family::Hand => hand as &mut dyn CanvasTool,
                 Family::Zoom if zoom_elsewhere => dynamic(boxed.insert(Box::new(NoTool))),
@@ -809,6 +817,7 @@ fn with_rig<R>(
         crate::symmetry_ui::finish_tool(app, events);
     }
     super::drawing::finish_tool(app, &mut tools.drawing);
+    super::perspective::finish_tool(app, &mut tools.perspective_ruler);
     if let Some(pass) = crop_pass {
         let output = CropToolPass::finish(pass);
         if let Some(tool) = crop_tool {

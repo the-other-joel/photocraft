@@ -308,6 +308,14 @@ ruler.fromPath
 ruler.toPath
 ruler.toSelection
 ruler.toSymmetry
+perspective.list
+perspective.set
+perspective.remove
+perspective.plane.set
+perspective.plane.remove
+perspective.attach
+perspective.detach
+perspective.settings
 paint.configureRuler
 paint.rulerOptions
 paint.setSymmetry

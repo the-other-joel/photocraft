@@ -64,8 +64,11 @@ pub(crate) fn transform(doc: &mut Document, ids: &[LayerId], h: &Homography) -> 
     let roots: std::collections::HashSet<_> = ids.iter().copied().filter(|&id| whole(doc, id)).collect();
     for r in &mut doc.drawing_rulers {
         if r.owner.is_some_and(|owner| carried_drawing(&doc.layers, owner, |i| roots.contains(&i).then_some(())).is_some()) {
-            let a = local_ruler_map(h, r.geometry.center).ok_or_else(|| crate::EngineError::Other("Drawing ruler transform is singular".into()))?;
+            let center =
+                r.projection(&doc.perspectives).map_err(crate::EngineError::Other)?.and_then(|p| p.project(r.geometry.center)).unwrap_or(r.geometry.center);
+            let a = local_ruler_map(h, center).ok_or_else(|| crate::EngineError::Other("Drawing ruler transform is singular".into()))?;
             r.transform(a).map_err(crate::EngineError::Other)?;
+            r.projected_outline(&doc.perspectives).map_err(crate::EngineError::Other)?;
         }
     }
     let mut flips = Vec::new();
@@ -112,6 +115,7 @@ pub(crate) fn translate(doc: &mut Document, moves: &[(LayerId, i32, i32)]) -> Re
     for r in &mut doc.drawing_rulers {
         if let Some(&(dx, dy)) = r.owner.and_then(|owner| carried_drawing(&doc.layers, owner, |id| shifts.get(&id))) {
             r.transform(Affine::translate(dx.into(), dy.into())).map_err(crate::EngineError::Other)?;
+            r.projected_outline(&doc.perspectives).map_err(crate::EngineError::Other)?;
         }
     }
     for named in &mut doc.paths {

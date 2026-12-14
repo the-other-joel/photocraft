@@ -40,6 +40,8 @@ pub struct DocM {
     pub ruler_origin: [f64; 2],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drawing_rulers: Vec<photocraft_doc::drawing::DrawingRuler>,
+    #[serde(default, skip_serializing_if = "photocraft_doc::perspective::PerspectiveState::is_default")]
+    pub perspectives: photocraft_doc::perspective::PerspectiveState,
     pub selection: Option<SurfaceM>,
     pub metadata: MetadataM,
     pub global_light: GlobalLight,

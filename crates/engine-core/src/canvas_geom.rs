@@ -241,11 +241,39 @@ fn transform_layer_geometry_with_artboards(l: &mut Layer, a: &Affine, content: b
 /// Document-level geometry: paths, notes, Count/Ruler marks, slices and guides. Guides survive
 /// axis-aligned maps (and swap orientation under 90° turns); any other map clears them.
 pub(crate) fn transform_doc_marks(doc: &mut Document, a: &Affine) {
+    let old_perspectives = doc.perspectives.clone();
+    let old_bindings: Vec<_> = doc.drawing_rulers.iter().map(|r| r.perspective.clone()).collect();
+    for setup in &mut doc.perspectives.setups {
+        setup.canvas = setup.canvas.then(a);
+    }
     // Keep an out-of-range guide editable, dormant at its last valid pose.
     for ruler in &mut doc.drawing_rulers {
+        if let (Some(binding), Some(inverse)) = (&mut ruler.perspective, a.inverse()) {
+            // The shared camera already carries this whole-canvas transform.
+            // Conjugate a layer's extra transform instead of applying it twice.
+            binding.canvas = inverse.then(&binding.canvas).then(a);
+            continue;
+        }
         if ruler.transform(*a).is_err() {
             ruler.enabled = false;
             ruler.visible = false;
+        }
+    }
+    if doc.perspectives.check(&doc.drawing_rulers).is_err() {
+        // Follow the existing dormant-guide policy when a canvas transform
+        // would exceed supported guide coordinates. Keep valid saved poses,
+        // including their references, so the native document can reopen.
+        doc.perspectives = old_perspectives;
+        doc.perspectives.draw_axes = false;
+        for setup in &mut doc.perspectives.setups {
+            setup.visible = false;
+        }
+        for (ruler, binding) in doc.drawing_rulers.iter_mut().zip(old_bindings) {
+            if binding.is_some() {
+                ruler.perspective = binding;
+                ruler.enabled = false;
+                ruler.visible = false;
+            }
         }
     }
     for p in &mut doc.paths {

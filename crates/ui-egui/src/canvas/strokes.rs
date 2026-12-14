@@ -442,7 +442,8 @@ pub(super) fn stroke_params(app: &PhotocraftApp, d: &PaintStroke, points: &[Vec<
     // These samples already follow the ruler, including intermediate corners.
     // A recorded miss (or a Shift override) must stay free on replay too.
     unsmoothed_line(&mut p, d.line || d.drawing.is_some());
-    if crate::symmetry_ui::supports_symmetry(tool) && app.session.active().is_some_and(|st| !st.doc.drawing_rulers.is_empty()) {
+    if crate::symmetry_ui::supports_symmetry(tool) && app.session.active().is_some_and(|st| st.doc.perspectives.draw_axes || !st.doc.drawing_rulers.is_empty())
+    {
         p["drawingRuler"] = json!(false);
     }
     if d.clear {

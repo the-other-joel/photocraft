@@ -119,13 +119,7 @@ fn drawing_rulers_can_be_created_retyped_and_locked_in_place() {
     assert!(h.state_mut().session.undo());
     h.run_steps(5);
     assert_eq!(h.state().session.active().unwrap().doc.drawing_rulers.as_slice(), std::slice::from_ref(&edited));
-    h.get_by_role_and_label(Role::CheckBox, "Lock").focus();
-    h.run_steps(2);
-    h.key_press(egui::Key::Space);
-    h.run_steps(4);
-    assert!(h.state().session.active().unwrap().doc.drawing_rulers[0].locked);
-    assert!(h.get_by_role_and_label(Role::ComboBox, "Type").accesskit_node().is_disabled());
-    assert!(h.get_by_role_and_label(Role::ComboBox, "Preset").accesskit_node().is_disabled());
+    lock_selected_ruler_from_keyboard(&mut h);
     h.get_by_role_and_label(Role::Button, "Add ruler").click();
     h.run_steps(5);
     assert_eq!(h.state().session.active().unwrap().doc.drawing_rulers.len(), 2);
@@ -166,6 +160,18 @@ fn drawing_rulers_can_be_created_retyped_and_locked_in_place() {
 }
 
 type DrawingHarness = Harness<'static, Box<PhotocraftApp>>;
+
+fn lock_selected_ruler_from_keyboard(h: &mut DrawingHarness) {
+    use egui_kittest::kittest::NodeT as _;
+
+    h.get_by_role_and_label(Role::CheckBox, "Lock").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert!(h.state().session.active().unwrap().doc.drawing_rulers[0].locked);
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Type").accesskit_node().is_disabled());
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Preset").accesskit_node().is_disabled());
+}
 
 fn numeric_harness() -> DrawingHarness {
     let mut session = photocraft_engine::Session::new();

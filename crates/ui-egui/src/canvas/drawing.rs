@@ -19,10 +19,15 @@ pub(crate) use edit::{begin_edit, editing, finish_edit};
 #[cfg(test)]
 mod tests;
 
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<u64> {
+    app.canvas_tools.drawing.as_ref().filter(|edit| edit.valid(app)).map(|edit| crate::panels::region_versions::serialized(&edit.draft))
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Active {
     pub(super) track: Track,
-    preview: Option<egui::Color32>,
+    preview: bool,
+    color: Option<egui::Color32>,
 }
 
 fn color(ruler: &DrawingRuler) -> egui::Color32 {
@@ -36,17 +41,22 @@ pub(super) fn track(app: &PhotocraftApp, tool: Tool, at: [f64; 2], shift: bool) 
         return None;
     }
     let st = app.session.active()?;
-    if st.doc.drawing_rulers.is_empty() {
+    if st.doc.drawing_rulers.is_empty() && !st.doc.perspectives.draw_axes {
         return None;
     }
     let layer = if photocraft_engine::channel_cmds::edits_channel(&app.session) { None } else { st.active_layer };
-    let (ruler, track) = drawing_cmds::start_for_layer(st, layer, at)?;
-    Some(Active { track, preview: (ruler.visible && ruler.opacity > 0.).then(|| color(ruler)) })
+    let (ruler, track) = drawing_cmds::stroke_for_layer(st, layer, at)?;
+    let (preview, color) = if let Some(ruler) = ruler {
+        (ruler.visible && ruler.opacity > 0., Some(color(ruler)))
+    } else {
+        (st.doc.perspectives.active_setup.and_then(|id| st.doc.perspectives.setup(id)).is_some_and(|s| s.visible), None)
+    };
+    Some(Active { track, preview, color })
 }
 
 /// Clip before building screen-space dashes. Infinite lines can be much longer
 /// than a canvas, especially when zoomed in. Keep joins across visible edges.
-fn clipped(outline: &Outline, view: &CanvasView) -> (BezPath, f64) {
+pub(super) fn clipped(outline: &Outline, view: &CanvasView) -> (BezPath, f64) {
     let points = &outline.points;
     let close = points.first().filter(|_| outline.closed);
     let chain = points.iter().chain(close).map(|&[x, y]| Point::new(x, y));
@@ -99,7 +109,9 @@ pub(super) fn show(ui: &mut egui::Ui, app: &PhotocraftApp, view: &CanvasView) {
     let mut dash_budget = 100_000.0;
     let mut copy_budget = 262_144;
     let channel = photocraft_engine::channel_cmds::edits_channel(&app.session);
-    for (ruler, mut outline) in drawing_cmds::guides(st) {
+    let preview = super::perspective::preview_state(app);
+    let perspectives = preview.as_ref().unwrap_or(&st.doc.perspectives);
+    for (ruler, mut outline) in drawing_cmds::guides_with(st, perspectives) {
         if edit.is_some_and(|e| e.draft.name == ruler.name) || (channel && ruler.owner.is_some()) {
             continue;
         }
@@ -131,7 +143,8 @@ pub(super) fn show(ui: &mut egui::Ui, app: &PhotocraftApp, view: &CanvasView) {
         };
         let mut paths = Vec::new();
         let mut length = 0.;
-        super::symmetry_tips::reflected_outlines(app, ruler.geometry.center, &points, &mut copy_budget, |line| {
+        let center = ruler.projection(perspectives).ok().flatten().and_then(|p| p.project(ruler.geometry.center)).unwrap_or(ruler.geometry.center);
+        super::symmetry_tips::reflected_outlines(app, center, &points, &mut copy_budget, |line| {
             let (path, len) = clipped_run(line.iter().copied(), view);
             if len > 0. {
                 length += len;
@@ -157,13 +170,16 @@ pub(super) fn preview(ui: &mut egui::Ui, app: &PhotocraftApp, view: &CanvasView,
         hover = candidate;
         (&hover, tip)
     };
-    let Some(color) = track.preview else { return Some(tip) };
+    if !track.preview {
+        return Some(tip);
+    };
     let (path, length) = clipped(&track.track.guide(), view);
     if !path.is_empty() {
         let paths = [path];
         let label = tl!("Constrained brush path");
         let line = if length < 50_000. { SelectionOutline::dashed(label, &paths) } else { SelectionOutline::faint(label, &paths) };
-        line.color(DataColor::new(color)).show_at(ui, view.rect);
+        let line = if let Some(color) = track.color { line.color(DataColor::new(color)) } else { line };
+        line.show_at(ui, view.rect);
     }
     Some(tip)
 }

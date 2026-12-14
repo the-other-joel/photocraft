@@ -4,6 +4,10 @@ Open **Window > Rulers** and select **Drawing**. A drawing ruler guides the
 Brush, Pencil and Eraser. Switch to **Symmetry** to control which marks
 repeat. You can use both features on the same artwork.
 
+Choose [**Perspective**](perspective-rulers.md) to create a shared view and
+working planes. Drawing rulers can stay linked to those planes while retaining
+their editable shapes, presets and stroke settings.
+
 ## Draw a gear
 
 1. Select the layer you want to paint on. In **Drawing**, check **Add to**.
@@ -44,6 +48,11 @@ One Undo restores the previous guide. Moving, rotating or resizing alone
 keeps the preset label unless the preset includes those settings.
 Stroke, pin and appearance settings left out of a recipe stay independent.
 If switching presets would reset your custom values, you still get a choice.
+
+For a ruler linked to perspective, Type and Preset edits also keep its plane
+assignment. Under **Perspective**, choose the setup and working plane for an
+existing ruler. Choose **None** to remove foreshortening and keep the editable
+shape. See [Attach or change an existing ruler](perspective-rulers.md#attach-or-change-an-existing-ruler).
 
 ## Geometry and modifiers
 
@@ -144,3 +153,6 @@ Automation can inspect settings with `ruler.list`, add or edit with
 `ruler.toPath`, `ruler.toSelection` and `ruler.toSymmetry` for conversions.
 Set `drawingRuler` to false on `paint.stroke` or `paint.pencil` to replay
 points that have already been constrained.
+
+Perspective links are saved with the document. Personal presets remain reusable
+shape recipes without document-specific camera or plane references.

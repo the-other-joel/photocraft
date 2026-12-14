@@ -377,7 +377,7 @@ fn constrained(
     }
     let Some(&first) = points.first() else { return Ok(points) };
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let Some((_, mut track)) = photocraft_engine_core::drawing_cmds::start_for_layer(st, layer, [first.x, first.y]) else { return Ok(points) };
+    let Some((_, mut track)) = photocraft_engine_core::drawing_cmds::stroke_for_layer(st, layer, [first.x, first.y]) else { return Ok(points) };
     brush.smoothing.enabled = false;
     let mut out = Vec::with_capacity(points.len());
     let [x, y] = track.project([first.x, first.y]);

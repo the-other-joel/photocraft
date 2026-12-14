@@ -110,12 +110,20 @@ fn placement_and_switching_presets_respect_the_settings_owned_by_each_recipe() {
     r.enabled = false;
     r.visible = false;
     r.basis = [1., 0.2, 0., 1.];
+    r.perspective = Some(photocraft_doc::perspective::PerspectiveBinding {
+        plane: 8,
+        source_origin: r.geometry.center,
+        anchor: [12., 8.],
+        scale: 1.2,
+        canvas: photocraft_geom::Affine::IDENTITY,
+    });
     assert_eq!(library.current(&r).0, Some(gear.clone()));
     let rays = library.make(&Pick::Curves, doc, Some(&r));
     assert!(!library.loses_edits(&r, &rays));
     assert_eq!(rays.geometry.center, r.geometry.center);
     assert_eq!(rays.geometry.rotation, r.geometry.rotation);
     assert_eq!(rays.basis, r.basis);
+    assert_eq!(rays.perspective, r.perspective);
     assert_eq!(rays.name, r.name);
     assert!(!rays.visible && !rays.enabled);
     let plain = library.make(&gear, doc, Some(&rays));
@@ -133,9 +141,11 @@ fn placement_and_switching_presets_respect_the_settings_owned_by_each_recipe() {
     };
     saved.normalize().unwrap();
     assert!(saved.ruler.preset.is_none());
+    assert!(saved.ruler.perspective.is_none(), "portable recipes do not carry another document's plane identity");
     library.items.push(saved);
     let user = Pick::User("Clockwork".into());
     let mut custom = library.make(&user, doc, Some(&r));
+    assert_eq!(custom.perspective, r.perspective, "applying a portable recipe preserves this instance's link");
     assert_eq!(library.current(&custom).0, Some(user.clone()));
     custom.geometry.width *= 1.25;
     assert!(library.loses_edits(&custom, &plain));

@@ -13,7 +13,7 @@ use photocraft_geom::{
 use serde_json::{Value, json};
 
 mod projection;
-pub use projection::{guides, reflected, start, start_for_layer, start_with_ruler};
+pub use projection::{guides, guides_with, reflected, start, start_for_layer, start_with_ruler, stroke_for_layer};
 
 fn err(msg: impl Into<String>) -> EngineError {
     EngineError::Other(msg.into())
@@ -35,14 +35,22 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"rulers":doc(s)?.drawing_rulers,"shapes":Shape::ALL}))
 }
 
-fn store(s: &mut Session, old: Option<&str>, r: DrawingRuler) -> Result<Value> {
+fn store(s: &mut Session, old: Option<&str>, mut r: DrawingRuler) -> Result<Value> {
     let d = doc(s)?;
     if let Some(owner) = r.owner
         && d.layer(owner).is_none()
     {
         return Err(EngineError::NoLayer(owner));
     }
+    if old.is_none()
+        && r.perspective.is_none()
+        && d.perspectives.auto_attach
+        && let Some(plane) = d.perspectives.active_plane
+    {
+        r.attach_new(&d.perspectives, plane).map_err(err)?;
+    }
     r.check().map_err(err)?;
+    r.projected_outline(&d.perspectives).map_err(err)?;
     if old != Some(&r.name) && d.drawing_rulers.iter().any(|other| other.name == r.name) {
         return Err(err("Choose a unique drawing ruler name"));
     }
@@ -218,7 +226,21 @@ fn from_path(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(err("Choose one contour or specify its subpath index")),
     };
     let source = path.subpaths.get(index).ok_or_else(|| err("No such contour"))?;
-    let (geometry, source) = capture(source.clone())?;
+    let source = if let Some(projection) = r.projection(&doc(s)?.perspectives).map_err(err)? {
+        // Editable canvas paths are already projected. A projective inverse
+        // does not preserve polynomial cubic handles, so sample the edited
+        // path before returning it to the ruler's source plane.
+        let poly = photocraft_vector::flatten::flatten_subpath(source, 0.05);
+        let points = poly
+            .pts
+            .iter()
+            .map(|&(x, y)| projection.unproject([x, y]).map(|p| (p[0], p[1])).ok_or_else(|| err("The edited path leaves the visible working plane")))
+            .collect::<Result<Vec<_>>>()?;
+        if source.closed { Subpath::polygon(&points) } else { Subpath::polyline(&points) }
+    } else {
+        source.clone()
+    };
+    let (geometry, source) = capture(source)?;
     r.geometry = geometry;
     r.preset = None;
     r.source = Some(source);
@@ -228,11 +250,11 @@ fn from_path(s: &mut Session, p: &Value) -> Result<Value> {
     store(s, key, r)
 }
 
-fn to_curve(r: &DrawingRuler) -> Result<Path> {
-    let sub = if let Some(sub) = r.editable_curve() {
+fn to_curve(d: &Document, r: &DrawingRuler) -> Result<Path> {
+    let sub = if let Some(sub) = r.editable_curve().filter(|_| r.perspective.is_none()) {
         sub
     } else {
-        let out = r.outline().map_err(err)?;
+        let out = r.projected_outline(&d.perspectives).map_err(err)?;
         let points: Vec<_> = out.points.iter().map(|p| (p[0], p[1])).collect();
         if out.closed { Subpath::polygon(&points) } else { Subpath::polyline(&points) }
     };
@@ -242,7 +264,8 @@ fn to_curve(r: &DrawingRuler) -> Result<Path> {
 }
 
 fn selection(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = to_curve(find(doc(s)?, name(p)?)?)?;
+    let d = doc(s)?;
+    let path = to_curve(d, find(d, name(p)?)?)?;
     if !path.subpaths.iter().all(|sub| sub.closed) {
         return Err(err("Close the drawing ruler before making a selection"));
     }
@@ -253,7 +276,7 @@ fn export(s: &mut Session, p: &Value, mirror: bool) -> Result<Value> {
     let key = name(p)?;
     let d = doc(s)?;
     let r = find(d, key)?;
-    let path = to_curve(r)?;
+    let path = to_curve(d, r)?;
     let hide = mirror || p["hide"].as_bool().unwrap_or(false);
     let target = if let Some(v) = p.get("target") {
         v.as_str().ok_or_else(|| err("Specify a path name"))?.to_string()
