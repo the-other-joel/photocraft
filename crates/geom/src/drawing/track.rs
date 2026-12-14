@@ -37,7 +37,7 @@ impl Side {
 
 impl Outline {
     pub fn distance(&self, p: Pt) -> f64 {
-        self.closest(p, |_| true).map_or(f64::INFINITY, |h| h.distance)
+        self.closest(p).map_or(f64::INFINITY, |h| h.distance)
     }
 
     /// Distance for choosing between rulers. Include the same optional endpoint
@@ -47,7 +47,7 @@ impl Outline {
     }
 
     fn acquire(&self, p: Pt, c: &Constraint) -> Option<Hit> {
-        let mut best = self.closest(p, |_| true)?;
+        let mut best = self.closest(p)?;
         if c.mode != Mode::Along || !c.extend || self.closed {
             return Some(best);
         }
@@ -68,26 +68,28 @@ impl Outline {
         Some(best)
     }
 
-    fn closest(&self, p: Pt, allowed: impl Fn(Hit) -> bool) -> Option<Hit> {
+    fn closest(&self, p: Pt) -> Option<Hit> {
+        self.closest_in(p, |_| Some((0.0, 1.0)))
+    }
+
+    fn closest_in(&self, p: Pt, bounds: impl Fn(usize) -> Option<(f64, f64)>) -> Option<Hit> {
         let mut best = None;
         let mut best_sq = f64::INFINITY;
         for edge in 0..self.edges() {
+            let Some((lo, hi)) = bounds(edge) else { continue };
             let (a, b) = self.edge(edge);
             let v = sub(b, a);
             let sq = dot(v, v);
             if sq <= EPS * EPS {
                 continue;
             }
-            let fraction = (dot(v, sub(p, a)) / sq).clamp(0.0, 1.0);
+            let fraction = (dot(v, sub(p, a)) / sq).clamp(lo, hi);
             let point = add(a, scale(v, fraction));
             let gap = sub(p, point);
             let d = dot(gap, gap);
             if d < best_sq {
-                let hit = Hit { point, edge, fraction, distance: d.sqrt() };
-                if allowed(hit) {
-                    best_sq = d;
-                    best = Some(hit);
-                }
+                best_sq = d;
+                best = Some(Hit { point, edge, fraction, distance: d.sqrt() });
             }
         }
         best
@@ -340,7 +342,7 @@ impl Track {
         if !path.points.iter().copied().all(valid) {
             return None;
         }
-        let last = path.closest(start, |_| true)?;
+        let last = path.closest(start)?;
         let mut track = Self { path, lengths: Vec::new(), last, raw: start, strength: constraint.strength, pending };
         track.measure();
         Some(track)
@@ -386,6 +388,36 @@ impl Track {
         if self.path.closed && d.abs() > length * 0.5 { d - length.copysign(d) } else { d }
     }
 
+    fn closest_reachable(&self, p: Pt, from: f64, reach: f64) -> Option<Hit> {
+        let length = self.lengths[self.path.edges()];
+        if self.path.closed && reach >= length * 0.5 {
+            return self.path.closest(p);
+        }
+        let mut best: Option<Hit> = None;
+        // Unwrap the closed seam in either direction. Clip each edge before
+        // projecting: rejecting its full-edge projection can strand the cursor
+        // at a corner even while the pen keeps moving along the next edge.
+        for shift in [0.0, -length, length].into_iter().take(if self.path.closed { 3 } else { 1 }) {
+            let hit = self.path.closest_in(p, |edge| {
+                let start = self.lengths[edge];
+                let end = self.lengths[edge + 1];
+                let size = end - start;
+                if size <= EPS {
+                    return None;
+                }
+                let lo = start.max(from - reach + shift);
+                let hi = end.min(from + reach + shift);
+                (lo <= hi).then_some(((lo - start) / size, (hi - start) / size))
+            });
+            if let Some(hit) = hit
+                && best.is_none_or(|b| hit.distance < b.distance)
+            {
+                best = Some(hit);
+            }
+        }
+        best
+    }
+
     fn advance(&mut self, p: Pt, samples: Option<&mut Vec<Pt>>) -> Pt {
         if !valid(p) {
             return self.raw;
@@ -396,7 +428,7 @@ impl Track {
             }
             let mut path = spoke.guide(p);
             path.clean();
-            let Some(hit) = path.closest(spoke.pivot, |_| true) else { return self.raw };
+            let Some(hit) = path.closest(spoke.pivot) else { return self.raw };
             self.last = hit;
             self.path = path;
             self.measure();
@@ -406,7 +438,7 @@ impl Track {
         // Crossing branches can be fractions of a pixel apart in the document
         // but far apart along the contour. Restrict the search by brush travel.
         let reach = 3.0 * len(sub(self.raw, p)) + 1.0;
-        let next = self.path.closest(p, |h| self.travel(from, h).abs() <= reach).unwrap_or(self.last);
+        let next = self.closest_reachable(p, from, reach).unwrap_or(self.last);
         if let Some(out) = samples {
             self.intermediate(next, p, out);
         }

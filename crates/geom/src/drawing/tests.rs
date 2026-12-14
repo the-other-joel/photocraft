@@ -108,6 +108,63 @@ fn self_intersections_keep_the_acquired_branch() {
 }
 
 #[test]
+fn small_pointer_steps_can_catch_up_after_a_corner() {
+    for reverse in [false, true] {
+        let mut o = Outline { points: vec![[-100.0, 0.0], CENTER, [0.0, 100.0]], closed: false };
+        if reverse {
+            o.points.reverse();
+        }
+        let start = [-20.0, 19.0];
+        let mut t = begin(&o, Constraint::default(), start);
+        let mut previous = t.project(start);
+        // The hand crosses the corner's bisector a little away from the guide.
+        // Its nearest projection jumps onto the outgoing edge, farther along
+        // the contour than one input sample is allowed to advance.
+        for i in 1..=20 {
+            previous = t.project([-20.0 + f64::from(i), 19.0 + f64::from(i)]);
+        }
+        for y in 40..=50 {
+            let next = t.project([0.0, f64::from(y)]);
+            assert!(next[1] > previous[1], "small continued motion must leave the corner: {previous:?} -> {next:?}");
+            previous = next;
+        }
+        near(previous, [0.0, 50.0]);
+    }
+}
+
+#[test]
+fn slow_offset_strokes_follow_tight_gear_teeth_in_both_directions() {
+    let mut gear = Geometry::preset(Shape::Gear, CENTER, 200.0);
+    gear.count = 32;
+    for reverse in [false, true] {
+        let mut o = gear.outline().unwrap();
+        if reverse {
+            o.points.reverse();
+        }
+        let offset = [1.5, 0.5];
+        let mut t = begin(&o, Constraint::default(), add(o.points[0], offset));
+        // Two laps also cross the closing seam while the stroke stays held.
+        for _ in 0..2 {
+            for edge in 0..o.edges() {
+                let (a, b) = o.edge(edge);
+                let steps = 2 * (len(sub(b, a)) / 0.5).ceil() as usize;
+                for step in 1..=steps {
+                    let raw = add(add(a, scale(sub(b, a), step as f64 / steps as f64)), offset);
+                    let stroke = t.trace(raw);
+                    if step == steps / 2 {
+                        let end = *stroke.last().unwrap();
+                        assert!(
+                            len(sub(end, raw)) <= o.distance(raw) + 0.05,
+                            "the stroke must catch up between consecutive teeth (edge {edge}, reverse {reverse}): {end:?} for {raw:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn snap_distance_is_only_for_acquisition_and_strength_keeps_freehand_variation() {
     let line = basic(Shape::Line);
     let mut c = Constraint { distance: 10.0, strength: 0.5, ..Default::default() };
