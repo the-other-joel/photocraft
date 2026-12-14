@@ -121,7 +121,7 @@ pub(super) fn show<'a>(ui: &mut egui::Ui, doc: &'a Document, editor: &mut Editor
             } else {
                 next.locked = cell.on;
             }
-            *action = Some(Action::Set(Some(r.name.clone()), Box::new(next)));
+            *action = Some(Action::Set(Some(r.name.clone()), Box::new(next), None));
         }
     }
     let selected = selection.items.first().and_then(|k| rows.guide(k)).unwrap_or(current);

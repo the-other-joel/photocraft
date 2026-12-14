@@ -5,39 +5,57 @@ use photocraft_geom::drawing::{MAX_MODIFIERS, Mode, Modifier, ModifierKind};
 
 const COORD: f64 = 1_000_000.0;
 
-fn number(ui: &mut egui::Ui, label: &'static str, value: &mut f64, lo: f64, hi: f64) -> bool {
-    numeric_field(ui, label, value, lo, hi, false)
+fn number(ui: &mut egui::Ui, label: &'static str, value: &mut f64, lo: f64, hi: f64, edit: &mut NumericEdit) -> bool {
+    numeric_field(ui, label, value, lo, hi, false, edit)
 }
 
-pub(super) fn integer(ui: &mut egui::Ui, label: &'static str, mut n: f64, lo: f64, hi: f64) -> f64 {
-    numeric_field(ui, label, &mut n, lo, hi, true);
+pub(super) fn integer(ui: &mut egui::Ui, label: &'static str, mut n: f64, lo: f64, hi: f64, edit: &mut NumericEdit) -> f64 {
+    numeric_field(ui, label, &mut n, lo, hi, true, edit);
     n.round()
 }
 
-fn numeric_field(ui: &mut egui::Ui, label: &'static str, value: &mut f64, lo: f64, hi: f64, integer: bool) -> bool {
+fn numeric_field(ui: &mut egui::Ui, label: &'static str, value: &mut f64, lo: f64, hi: f64, integer: bool, edit: &mut NumericEdit) -> bool {
     let old = *value;
     Field::new(label).show(ui, |ui, _| {
         let bounds = lo..=hi;
         let field = NumberField::new(label, Bind::given(Some(old))).range(bounds.clone());
         let field = if hi - lo <= 720.0 && hi > lo { field.popup_slider(bounds) } else { field };
-        let field = if integer { field.step(1.0).commit_decimals(0) } else { field };
-        if let Some(next) = field.show(ui).edit.events.committed().copied().flatten() {
-            *value = next;
+        let field = if integer { field.step(1.0).max_decimals(0).commit_decimals(0) } else { field };
+        let out = field.show(ui).edit;
+        for event in &out.events {
+            use craft::behavior::EditEvent;
+            let next = event.landed().copied().flatten();
+            let ended = matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. } | EditEvent::Set { .. });
+            if next.is_none() && !ended {
+                continue;
+            }
+            let key = crate::history_keys::coalesce(&format!("drawing-ruler:{}", out.response.id.value()), event);
+            // A field committing its unchanged value on blur must not replace
+            // another field's live edit. Host/Undo cancellations end the gesture
+            // without restoring a stale value (they carry no landed value).
+            if next.is_some_and(|n| n != *value) || !edit.seen || edit.coalesce == key {
+                // The widget id includes the document, ruler and field. A new
+                // gesture starts a new undo step; Escape restores its value.
+                *edit = NumericEdit { coalesce: key, seen: true, ended, cancelled: matches!(event, EditEvent::Cancel { .. }) && next.is_some() };
+            }
+            if let Some(next) = next {
+                *value = next;
+            }
         }
     });
     old != *value
 }
 
-fn percent(ui: &mut egui::Ui, label: &'static str, value: &mut f64, lo: f64, hi: f64) {
+fn percent(ui: &mut egui::Ui, label: &'static str, value: &mut f64, lo: f64, hi: f64, edit: &mut NumericEdit) {
     let mut n = *value * 100.0;
-    if number(ui, label, &mut n, lo * 100.0, hi * 100.0) {
+    if number(ui, label, &mut n, lo * 100.0, hi * 100.0, edit) {
         *value = n / 100.0;
     }
 }
 
-fn point(ui: &mut egui::Ui, labels: [&'static str; 2], p: &mut [f64; 2]) {
+fn point(ui: &mut egui::Ui, labels: [&'static str; 2], p: &mut [f64; 2], edit: &mut NumericEdit) {
     for (label, value) in labels.into_iter().zip(p) {
-        number(ui, label, value, -COORD, COORD);
+        number(ui, label, value, -COORD, COORD, edit);
     }
 }
 
@@ -52,30 +70,33 @@ fn attachment(ui: &mut egui::Ui, doc: &Document, r: &mut DrawingRuler) {
     }
 }
 
-fn dimensions(ui: &mut egui::Ui, g: &mut Geometry, ratio: &mut bool) {
+fn dimensions(ui: &mut egui::Ui, g: &mut Geometry, ratio: &mut bool, gesture: Option<&NumericGesture>, edit: &mut NumericEdit) {
     let shape = g.custom.is_empty().then_some(g.shape);
     let circle = shape == Some(Shape::Circle);
     let height = !matches!(shape, Some(Shape::Line | Shape::Circle | Shape::Wave));
     if height {
         check(ui, tl!("Keep proportions"), ratio);
     }
-    let aspect = g.height / g.width;
+    let current_aspect = g.height / g.width;
+    let aspect = |edit: &NumericEdit| {
+        gesture.filter(|g| edit.coalesce.as_ref() == Some(&g.key)).map_or(current_aspect, |g| g.before.geometry.height / g.before.geometry.width)
+    };
     let width_label = match shape {
         Some(Shape::Circle) => tl!("Diameter (px)"),
         Some(Shape::Line) => tl!("Length (px)"),
         _ => tl!("Width (px)"),
     };
-    if number(ui, width_label, &mut g.width, 0.01, COORD) {
+    if number(ui, width_label, &mut g.width, 0.01, COORD, edit) {
         if circle {
             g.height = g.width;
         } else if height && *ratio {
-            g.height = (g.width * aspect).clamp(0.01, COORD);
+            g.height = (g.width * aspect(edit)).clamp(0.01, COORD);
         }
     }
-    if height && number(ui, tl!("Height (px)"), &mut g.height, 0.01, COORD) && *ratio {
-        g.width = (g.height / aspect).clamp(0.01, COORD);
+    if height && number(ui, tl!("Height (px)"), &mut g.height, 0.01, COORD, edit) && *ratio {
+        g.width = (g.height / aspect(edit)).clamp(0.01, COORD);
     }
-    number(ui, tl!("Rotation (°)"), &mut g.rotation, -COORD, COORD);
+    number(ui, tl!("Rotation (°)"), &mut g.rotation, -COORD, COORD, edit);
 }
 
 /// Collect only settings that apply to the selected shape and stroke mode.
@@ -113,7 +134,7 @@ impl Extras<'_> {
     }
 }
 
-fn parameters(ui: &mut egui::Ui, g: &mut Geometry, extra: &mut Extras<'_>) {
+fn parameters(ui: &mut egui::Ui, g: &mut Geometry, extra: &mut Extras<'_>, edit: &mut NumericEdit) {
     use Shape::*;
     let shape = g.custom.is_empty().then_some(g.shape);
     if let Some(s) = shape {
@@ -121,8 +142,8 @@ fn parameters(ui: &mut egui::Ui, g: &mut Geometry, extra: &mut Extras<'_>) {
             Line | Rectangle | RoundedRectangle => {}
             Circle | Ellipse | Arc => {
                 if s == Arc || extra.show("arc", tl!("Arc angles")) {
-                    number(ui, tl!("Start (°)"), &mut g.start, -360., 360.);
-                    number(ui, tl!("Sweep (°)"), &mut g.sweep, -360., 360.);
+                    number(ui, tl!("Start (°)"), &mut g.start, -360., 360., edit);
+                    number(ui, tl!("Sweep (°)"), &mut g.sweep, -360., 360., edit);
                 }
             }
             Polygon | Star | Gear | Flower => {
@@ -132,39 +153,39 @@ fn parameters(ui: &mut egui::Ui, g: &mut Geometry, extra: &mut Extras<'_>) {
                     Flower => tl!("Petals"),
                     _ => tl!("Sides"),
                 };
-                g.count = integer(ui, count, f64::from(g.count), 3., 128.) as u32;
+                g.count = integer(ui, count, f64::from(g.count), 3., 128., edit) as u32;
                 if s != Polygon {
-                    percent(ui, tl!("Inner radius (%)"), &mut g.inner, 0.01, 1.);
+                    percent(ui, tl!("Inner radius (%)"), &mut g.inner, 0.01, 1., edit);
                     if matches!(s, Star | Gear) && (s == Gear || extra.show("plateaus", tl!("Tip and root widths"))) {
-                        percent(ui, tl!("Tip width (%)"), &mut g.tip, 0., 1. - g.root);
-                        percent(ui, tl!("Root width (%)"), &mut g.root, 0., 1. - g.tip);
+                        percent(ui, tl!("Tip width (%)"), &mut g.tip, 0., 1. - g.root, edit);
+                        percent(ui, tl!("Root width (%)"), &mut g.root, 0., 1. - g.tip, edit);
                     }
                     if extra.show("skew", tl!("Skew")) {
-                        percent(ui, tl!("Skew (%)"), &mut g.skew, -1., 1.);
+                        percent(ui, tl!("Skew (%)"), &mut g.skew, -1., 1., edit);
                     }
                     if s == Flower && extra.show("phase", tl!("Phase")) {
-                        number(ui, tl!("Phase (°)"), &mut g.phase, -360., 360.);
+                        number(ui, tl!("Phase (°)"), &mut g.phase, -360., 360., edit);
                     }
                 }
             }
             Spiral => {
-                number(ui, tl!("Turns"), &mut g.turns, 0.1, 64.);
-                number(ui, tl!("Growth"), &mut g.growth, 0.1, 8.);
+                number(ui, tl!("Turns"), &mut g.turns, 0.1, 64., edit);
+                number(ui, tl!("Growth"), &mut g.growth, 0.1, 8., edit);
                 if extra.show("start", tl!("Start angle")) {
-                    number(ui, tl!("Start (°)"), &mut g.start, -360., 360.);
+                    number(ui, tl!("Start (°)"), &mut g.start, -360., 360., edit);
                 }
             }
             Wave => {
-                number(ui, tl!("Amplitude (px)"), &mut g.amplitude, 0., 100_000.);
-                number(ui, tl!("Cycles"), &mut g.frequency, 0.1, 128.);
+                number(ui, tl!("Amplitude (px)"), &mut g.amplitude, 0., 100_000., edit);
+                number(ui, tl!("Cycles"), &mut g.frequency, 0.1, 128., edit);
                 if extra.show("phase", tl!("Phase")) {
-                    number(ui, tl!("Phase (°)"), &mut g.phase, -360., 360.);
+                    number(ui, tl!("Phase (°)"), &mut g.phase, -360., 360., edit);
                 }
             }
         }
     }
     if shape == Some(RoundedRectangle) || (matches!(shape, None | Some(Rectangle | Polygon | Star | Gear)) && extra.show("corner", tl!("Corner radius"))) {
-        number(ui, tl!("Corner (px)"), &mut g.corner, 0., 100_000.);
+        number(ui, tl!("Corner (px)"), &mut g.corner, 0., 100_000., edit);
     }
     let full = matches!(shape, Some(Circle | Ellipse | Arc)) && g.sweep.abs() == 360.;
     if !full && shape != Some(Line) && (shape.is_none() || shape == Some(Arc) || extra.show("closed", tl!("Close path"))) {
@@ -172,7 +193,7 @@ fn parameters(ui: &mut egui::Ui, g: &mut Geometry, extra: &mut Extras<'_>) {
     }
 }
 
-fn stroke(ui: &mut egui::Ui, c: &mut photocraft_geom::drawing::Constraint, pivot: &mut Option<[f64; 2]>, g: &Geometry, extra: &mut Extras<'_>) {
+fn stroke(ui: &mut egui::Ui, c: &mut photocraft_geom::drawing::Constraint, pivot: &mut Option<[f64; 2]>, g: &Geometry, edit: &mut NumericEdit) {
     let choices = [Entry::new(Mode::Along, tl!("Along ruler")), Entry::new(Mode::Perpendicular, tl!("Perpendicular")), Entry::new(Mode::Radial, tl!("Radial"))];
     if let Some(mode) = picker(ui, tl!("Direction"), c.mode, &choices) {
         c.mode = mode;
@@ -194,28 +215,24 @@ fn stroke(ui: &mut egui::Ui, c: &mut photocraft_geom::drawing::Constraint, pivot
         }
     }
     if c.mode == Mode::Radial {
-        number(ui, tl!("Bend (°)"), &mut c.bend, -360., 360.);
+        number(ui, tl!("Bend (°)"), &mut c.bend, -360., 360., edit);
         Text::new(tl!("Use zero for straight rays.")).show(ui);
     }
     if c.mode == Mode::Radial || (along && c.parallel && c.proportional) {
         let mut custom = pivot.is_some();
         check(ui, tl!("Custom pivot"), &mut custom);
         if custom {
-            point(ui, [tl!("Pivot X (px)"), tl!("Pivot Y (px)")], pivot.get_or_insert(g.center));
+            point(ui, [tl!("Pivot X (px)"), tl!("Pivot Y (px)")], pivot.get_or_insert(g.center), edit);
         } else {
             *pivot = None;
         }
     }
-    if extra.show("strength", tl!("Snap strength")) {
-        percent(ui, tl!("Strength (%)"), &mut c.strength, 0., 1.);
-    }
-    if extra.show("distance", tl!("Snap distance")) {
-        number(ui, tl!("Distance (px)"), &mut c.distance, 0., COORD);
-        Text::new(tl!("Zero snaps from anywhere.")).show(ui);
-    }
+    percent(ui, tl!("Strength (%)"), &mut c.strength, 0., 1., edit);
+    number(ui, tl!("Distance (px)"), &mut c.distance, 0., COORD, edit);
+    Text::new(tl!("Zero snaps from anywhere.")).show(ui);
 }
 
-fn modifiers(ui: &mut egui::Ui, items: &mut Vec<Modifier>) {
+fn modifiers(ui: &mut egui::Ui, items: &mut Vec<Modifier>, edit: &mut NumericEdit) {
     let choices = [(ModifierKind::Wave, tl!("Wave")), (ModifierKind::Twist, tl!("Twist")), (ModifierKind::Taper, tl!("Taper"))];
     Row::new().show(ui, |ui, _| {
         for (kind, label) in choices {
@@ -251,14 +268,14 @@ fn modifiers(ui: &mut egui::Ui, items: &mut Vec<Modifier>) {
                 });
                 match item.kind {
                     ModifierKind::Wave => {
-                        number(ui, tl!("Amplitude (px)"), &mut item.amount, -100_000., 100_000.);
-                        number(ui, tl!("Cycles"), &mut item.frequency, 0.1, 128.);
-                        number(ui, tl!("Phase (°)"), &mut item.phase, -360., 360.);
+                        number(ui, tl!("Amplitude (px)"), &mut item.amount, -100_000., 100_000., edit);
+                        number(ui, tl!("Cycles"), &mut item.frequency, 0.1, 128., edit);
+                        number(ui, tl!("Phase (°)"), &mut item.phase, -360., 360., edit);
                     }
                     ModifierKind::Twist => {
-                        number(ui, tl!("Angle (°)"), &mut item.amount, -3600., 3600.);
+                        number(ui, tl!("Angle (°)"), &mut item.amount, -3600., 3600., edit);
                     }
-                    ModifierKind::Taper => percent(ui, tl!("Amount (%)"), &mut item.amount, -1., 1.),
+                    ModifierKind::Taper => percent(ui, tl!("Amount (%)"), &mut item.amount, -1., 1., edit),
                 }
             },
         );
@@ -295,28 +312,28 @@ pub(super) fn actions(ui: &mut egui::Ui, doc: &Document, r: &mut DrawingRuler, a
     attachment(ui, doc, r);
 }
 
-pub(super) fn properties(ui: &mut egui::Ui, r: &mut DrawingRuler, editor: &mut Editor) {
+pub(super) fn properties(ui: &mut egui::Ui, r: &mut DrawingRuler, editor: &mut Editor, edit: &mut NumericEdit) {
     if r.locked {
         return;
     }
     check(ui, tl!("Advanced"), &mut editor.advanced);
     let mut extra = Extras { advanced: editor.advanced, pins: &mut r.pins, choices: vec![] };
     Section::new(tl!("Geometry")).initially_open(true).show(ui, |ui, _| {
-        dimensions(ui, &mut r.geometry, &mut editor.ratio);
-        parameters(ui, &mut r.geometry, &mut extra);
+        dimensions(ui, &mut r.geometry, &mut editor.ratio, editor.gesture.as_ref(), edit);
+        parameters(ui, &mut r.geometry, &mut extra, edit);
         if extra.show("center", tl!("Center position")) {
-            point(ui, [tl!("Center X (px)"), tl!("Center Y (px)")], &mut r.geometry.center);
+            point(ui, [tl!("Center X (px)"), tl!("Center Y (px)")], &mut r.geometry.center, edit);
         }
     });
     Section::new(tl!("Stroke")).initially_open(true).show(ui, |ui, _| {
-        stroke(ui, &mut r.constraint, &mut r.pivot, &r.geometry, &mut extra);
+        stroke(ui, &mut r.constraint, &mut r.pivot, &r.geometry, edit);
     });
-    Section::new(tl!("Modifiers")).initially_open(false).show(ui, |ui, _| modifiers(ui, &mut r.geometry.modifiers));
+    Section::new(tl!("Modifiers")).initially_open(false).show(ui, |ui, _| modifiers(ui, &mut r.geometry.modifiers, edit));
     extra.edit(ui);
     Section::new(tl!("Appearance")).initially_open(false).show(ui, |ui, _| {
-        percent(ui, tl!("Opacity (%)"), &mut r.opacity, 0., 1.);
+        percent(ui, tl!("Opacity (%)"), &mut r.opacity, 0., 1., edit);
         for (label, v) in [tl!("Red"), tl!("Green"), tl!("Blue")].into_iter().zip(&mut r.color) {
-            *v = integer(ui, label, f64::from(*v), 0., 255.) as u8;
+            *v = integer(ui, label, f64::from(*v), 0., 255., edit) as u8;
         }
     });
 }

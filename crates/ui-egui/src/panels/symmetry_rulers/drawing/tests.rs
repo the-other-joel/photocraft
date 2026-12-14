@@ -1,4 +1,6 @@
 use super::*;
+use egui::accesskit::Role;
+use egui_kittest::{Harness, kittest::Queryable as _};
 use photocraft_geom::drawing::Mode;
 
 #[test]
@@ -43,7 +45,7 @@ fn custom_tools_share_the_path_editor_and_restore_the_guide_after_edits() {
     }
     let r = Library::default().make(&Pick::Shape(Shape::Polygon), &app.session.active().unwrap().doc, None);
     let name = r.name.clone();
-    run(&mut app, &mut editor, Action::Set(None, Box::new(r))).unwrap();
+    run(&mut app, &mut editor, Action::Set(None, Box::new(r), None)).unwrap();
     assert_eq!(app.ui.tool, Tool::Brush);
     run(&mut app, &mut editor, Action::Path(name.clone())).unwrap();
     assert_eq!(app.ui.tool, Tool::DirectSelection);
@@ -161,4 +163,166 @@ fn drawing_rulers_can_be_created_retyped_and_locked_in_place() {
     h.get_by_label(format!("Visibility {}", original.name).as_str()).click();
     h.run_steps(4);
     assert!(!h.state().session.active().unwrap().doc.drawing_rulers[0].visible);
+}
+
+type DrawingHarness = Harness<'static, Box<PhotocraftApp>>;
+
+fn numeric_harness() -> DrawingHarness {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width":300,"height":240})).unwrap();
+    session.execute("layer.new.layer", json!({"name":"Details"})).unwrap();
+    let ruler = Library::default().make(&Pick::Shape(Shape::Line), &session.active().unwrap().doc, None);
+    session.execute("ruler.set", json!({"value":ruler})).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1440., 1350.)).with_step_dt(1. / 60.).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default())
+    });
+    h.run_steps(4);
+    super::super::set_drawing_tab(h.state(), true);
+    crate::panel_docking::show_panel(h.state_mut(), "symmetryRulers", Some(true)).unwrap();
+    h.run_steps(8);
+    h
+}
+
+fn ruler(h: &DrawingHarness) -> &DrawingRuler {
+    &h.state().session.active().unwrap().doc.drawing_rulers[0]
+}
+
+fn guide(h: &DrawingHarness) -> Vec<[f64; 2]> {
+    photocraft_engine::drawing_cmds::guides(h.state().session.active().unwrap()).remove(0).1.points
+}
+
+fn history(h: &DrawingHarness) -> usize {
+    h.state().session.active().unwrap().history.past_len()
+}
+
+fn pointer(h: &mut DrawingHarness, at: egui::Pos2, pressed: bool) {
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+}
+
+#[test]
+fn numeric_drags_update_the_ruler_guide_before_release_and_undo_per_gesture() {
+    let mut h = numeric_harness();
+    let original = ruler(&h).clone();
+    let original_guide = guide(&h);
+    let before = history(&h);
+    let mut finished = Vec::new();
+    for gesture in 0..2 {
+        let from = h.get_by_role_and_label(Role::SpinButton, "Length (px)").rect().center();
+        h.hover_at(from);
+        h.run_steps(1);
+        pointer(&mut h, from, true);
+        let mut previous = ruler(&h).geometry.width;
+        let mut previous_guide = guide(&h);
+        let mut to = from;
+        for distance in [14., 28., 42.] {
+            to = from + egui::vec2(distance, 0.);
+            h.hover_at(to);
+            h.run_steps(2);
+            assert!(h.ctx.input(|i| i.pointer.primary_down()), "the adjustment is still held");
+            assert!(ruler(&h).geometry.width > previous, "each movement updates the document before release");
+            let next_guide = guide(&h);
+            assert_ne!(next_guide, previous_guide, "the visible guide follows each value before release");
+            assert_eq!(history(&h), before + gesture + 1, "all updates of the drag share one history step");
+            previous = ruler(&h).geometry.width;
+            previous_guide = next_guide;
+        }
+        let previewed = ruler(&h).clone();
+        pointer(&mut h, to, false);
+        assert_eq!(ruler(&h), &previewed, "release keeps the value that was previewed");
+        assert_eq!(history(&h), before + gesture + 1, "release does not add another step");
+        finished.push(previewed);
+    }
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(ruler(&h), &finished[0], "Undo restores the start of the second drag");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(ruler(&h), &original, "the first drag is one complete Undo step");
+    assert_eq!(guide(&h), original_guide);
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert_eq!(ruler(&h), &finished[0]);
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert_eq!(ruler(&h), &finished[1]);
+}
+
+fn select_number(h: &mut DrawingHarness, label: &str) {
+    let at = h.get_by_role_and_label(Role::SpinButton, label).rect().center();
+    h.hover_at(at);
+    h.run_steps(1);
+    pointer(h, at, true);
+    pointer(h, at, false);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+}
+
+#[test]
+fn typed_numbers_preview_live_and_escape_restores_the_ruler() {
+    let mut h = numeric_harness();
+    let original = ruler(&h).clone();
+    let original_guide = guide(&h);
+    let before = history(&h);
+    select_number(&mut h, "Length (px)");
+    h.event(egui::Event::Text("3".into()));
+    h.run_steps(3);
+    assert_eq!(ruler(&h).geometry.width, 3., "a valid number previews without Enter");
+    let first_guide = guide(&h);
+    assert_ne!(first_guide, original_guide);
+    h.event(egui::Event::Text("7".into()));
+    h.run_steps(3);
+    assert_eq!(ruler(&h).geometry.width, 37., "the next keystroke previews in the same edit");
+    assert_ne!(guide(&h), first_guide);
+    assert_eq!(history(&h), before + 1, "typing does not add a step for every digit");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert_eq!(ruler(&h), &original, "Escape restores the ruler from before typing");
+    assert_eq!(guide(&h), original_guide);
+
+    let before_commit = history(&h);
+    select_number(&mut h, "Length (px)");
+    h.event(egui::Event::Text("125".into()));
+    h.run_steps(3);
+    let previewed = ruler(&h).clone();
+    assert_eq!(previewed.geometry.width, 125.);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(ruler(&h), &previewed, "Enter keeps the live value");
+    assert_eq!(history(&h), before_commit + 1, "committing a typed edit retains one history step");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(ruler(&h), &original);
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert_eq!(ruler(&h), &previewed);
+}
+
+#[test]
+fn linked_dimensions_keep_the_original_ratio_through_a_clamp_and_cancel_together() {
+    let mut h = numeric_harness();
+    let name = ruler(&h).name.clone();
+    h.state_mut().run("ruler.set", json!({"name":name,"value":{"geometry":{"shape":"rectangle","width":100.,"height":200.}}})).unwrap();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::CheckBox, "Keep proportions").click();
+    h.run_steps(3);
+    let original = ruler(&h).clone();
+    let original_guide = guide(&h);
+    let before = history(&h);
+
+    select_number(&mut h, "Height (px)");
+    h.event(egui::Event::Text("0.01".into()));
+    h.run_steps(3);
+    assert_eq!(ruler(&h).geometry.height, 0.01, "the typed height previews immediately");
+    assert_eq!(ruler(&h).geometry.width, 0.01, "the proportional width reaches its lower bound");
+
+    // Replace the draft while staying in the same gesture. The temporarily
+    // clamped dimensions must not become the ratio for its next proposal.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.event(egui::Event::Text("0.02".into()));
+    h.run_steps(3);
+    assert_eq!(ruler(&h).geometry.height, 0.02);
+    assert_eq!(ruler(&h).geometry.width, 0.01, "the original width-to-height ratio survives the clamp");
+    assert_eq!(history(&h), before + 1, "both live proposals belong to the same edit");
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert_eq!(ruler(&h), &original, "Escape restores both dimensions exactly after clamping");
+    assert_eq!(guide(&h), original_guide);
 }

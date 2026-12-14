@@ -53,6 +53,9 @@ rectangle, polygon, star, gear, spiral, wave and flower. **Parallel lines**,
 combinations of shape and stroke settings. **Advanced** reveals additional
 settings for the current shape and stroke mode.
 
+Numeric settings update the guide as you drag or type a valid number.
+Each adjustment is one Undo step. Escape restores the value during an edit.
+
 The stack runs from top to bottom in the ruler's local coordinates. Add a
 modifier more than once, reorder it with **Up** and **Down**, or uncheck it
 to compare the result with and without that step.
@@ -80,8 +83,9 @@ When several guides are enabled, the nearest eligible guide wins at pen-down.
 The most recently added wins a tie. The stroke stays on its track even when
 another guide crosses it. **Distance** limits acquisition in document pixels.
 Zero permits snapping from anywhere. Lower **Strength** to keep some freehand
-movement. Hold **Shift** at pen-down to bypass rulers and use the tool's
-usual Shift behavior.
+movement. Both controls are always available under **Stroke**, with Advanced
+off. Hold **Shift** at pen-down to bypass rulers and use the tool's usual
+Shift behavior.
 
 **Snap** and **Show** work independently. A hidden ruler can still guide a
 stroke. **Lock** protects its parameters. Use **Ruler properties** to rename

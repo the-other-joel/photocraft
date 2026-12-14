@@ -33,7 +33,49 @@ struct Editor {
     pen_pending: bool,
     advanced: bool,
     ratio: bool,
+    gesture: Option<NumericGesture>,
     library: presets::Editor,
+}
+
+#[derive(Clone, PartialEq)]
+struct NumericGesture {
+    key: String,
+    before: Box<DrawingRuler>,
+    after: Box<DrawingRuler>,
+}
+
+#[derive(Default)]
+struct NumericEdit {
+    coalesce: Option<String>,
+    seen: bool,
+    ended: bool,
+    cancelled: bool,
+}
+
+impl NumericEdit {
+    fn finish(&self, editor: &mut Editor, old: &DrawingRuler, next: &mut DrawingRuler) {
+        if self.cancelled
+            && let Some(gesture) = &editor.gesture
+            && self.coalesce.as_ref() == Some(&gesture.key)
+        {
+            // Linked dimensions can reach a bound during the edit. Restore
+            // both of them, together with any other dependent parameters.
+            *next = (*gesture.before).clone();
+        }
+        if self.ended {
+            editor.gesture = None;
+        } else if let Some(key) = &self.coalesce {
+            if let Some(gesture) = &mut editor.gesture
+                && gesture.key == *key
+            {
+                *gesture.after = next.clone();
+            } else {
+                editor.gesture = Some(NumericGesture { key: key.clone(), before: Box::new(old.clone()), after: Box::new(next.clone()) });
+            }
+        } else if next != old {
+            editor.gesture = None;
+        }
+    }
 }
 
 fn revision_id(app: &PhotocraftApp) -> egui::Id {
@@ -46,7 +88,7 @@ pub(super) fn version(app: &PhotocraftApp) -> (u64, u64) {
 }
 
 enum Action {
-    Set(Option<String>, Box<DrawingRuler>),
+    Set(Option<String>, Box<DrawingRuler>, Option<String>),
     Preset(Option<String>, Box<DrawingRuler>),
     ChangeType(String, Shape),
     Remove(String),
@@ -73,8 +115,11 @@ fn paint_tool(app: &mut PhotocraftApp) -> Result<(), String> {
 
 fn run(app: &mut PhotocraftApp, editor: &mut Editor, action: Action) -> Result<(), String> {
     match action {
-        Action::Set(old, value) => {
+        Action::Set(old, value, coalesce) => {
             let mut p = json!({"value":value});
+            if let Some(key) = coalesce {
+                p["coalesce"] = json!(key);
+            }
             if let Some(name) = old {
                 p["name"] = json!(name);
             } else {
@@ -88,7 +133,7 @@ fn run(app: &mut PhotocraftApp, editor: &mut Editor, action: Action) -> Result<(
         }
         Action::Preset(old, value) => {
             let origin = value.preset.clone();
-            run(app, editor, Action::Set(old, value))?;
+            run(app, editor, Action::Set(old, value, None))?;
             if let Some(origin) = origin {
                 editor.last = origin.recipe;
                 if matches!(editor.last, Pick::User(_)) {
@@ -211,7 +256,7 @@ fn select_source(ui: &mut egui::Ui, st: &photocraft_engine::DocState, editor: &m
     }
     editor.contour = editor.contour.min(count - 1);
     if count > 1 {
-        editor.contour = controls::integer(ui, tl!("Contour"), (editor.contour + 1) as f64, 1., count as f64) as usize - 1;
+        editor.contour = controls::integer(ui, tl!("Contour"), (editor.contour + 1) as f64, 1., count as f64, &mut NumericEdit::default()) as usize - 1;
     }
     true
 }
@@ -284,7 +329,12 @@ fn panel(ui: &mut egui::Ui, st: &photocraft_engine::DocState, editor: &mut Edito
         editor.pending = None;
     }
     if let Some(old) = selected {
+        // A different guide, undo or an external command ends our baseline.
+        if editor.gesture.as_ref().is_some_and(|g| g.after.as_ref() != old) {
+            editor.gesture = None;
+        }
         let mut next = old.clone();
+        let mut edit = NumericEdit::default();
         with_env(
             ui,
             |env| env.id_salt = Some(egui::Id::unique(("drawing-ruler-properties", doc.id.0, &old.name))),
@@ -296,14 +346,20 @@ fn panel(ui: &mut egui::Ui, st: &photocraft_engine::DocState, editor: &mut Edito
                         controls::actions(ui, doc, &mut next, action);
                     }
                 });
-                controls::properties(ui, &mut next, editor);
+                controls::properties(ui, &mut next, editor, &mut edit);
                 convert(ui, old, action);
             },
         );
-        if next != *old && action.is_none() {
-            *action = Some(Action::Set(Some(old.name.clone()), Box::new(next)));
+        if action.is_some() {
+            editor.gesture = None;
+        } else {
+            edit.finish(editor, old, &mut next);
+            if next != *old {
+                *action = Some(Action::Set(Some(old.name.clone()), Box::new(next), edit.coalesce));
+            }
         }
     } else {
+        editor.gesture = None;
         Text::new(tl!("Add a ruler or start with a custom path.")).show(ui);
     }
     custom_paths(ui, st, editor, selected, action);
@@ -346,6 +402,9 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, busy: bool, editi
     if !busy && let Some(action) = action {
         state.pending = None;
         let result = run(app, &mut state, action);
+        if result.is_err() {
+            state.gesture = None;
+        }
         report(app, result);
     }
     if !busy && let Some(change) = change {
