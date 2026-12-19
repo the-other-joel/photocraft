@@ -311,7 +311,7 @@ impl Spoke {
 enum Pending {
     Radial(Spoke),
     ProjectedRadial { spoke: Spoke, projection: Projection },
-    Axes { origin: Pt, directions: Vec<Pt> },
+    Axes { origin: Pt, directions: Vec<Pt>, zoom: f64 },
 }
 
 /// Choose geometry in source coordinates before a camera projects the result.
@@ -391,7 +391,7 @@ impl Track {
         Self::from_path(path, start, constraint.strength, pending)
     }
 
-    /// Start anywhere and select the nearest axis from the first movement.
+    /// A fixed axis needs no aiming. Auto waits for clear travel away from the press.
     /// That choice stays fixed until the caller ends the stroke.
     pub fn begin_axes(start: Pt, axes: &[Vanishing], strength: f64) -> Option<Self> {
         if !valid(start) || !(0.0..=1.0).contains(&strength) || strength == 0.0 {
@@ -399,7 +399,30 @@ impl Track {
         }
         let directions: Vec<_> = axes.iter().take(3).filter_map(|axis| axis.direction(start)).collect();
         let path = axis_line(start, *directions.first()?);
-        Self::from_path(path, start, strength, Some(Pending::Axes { origin: start, directions }))
+        let pending = (directions.len() > 1).then_some(Pending::Axes { origin: start, directions, zoom: 1. });
+        Self::from_path(path, start, strength, pending)
+    }
+
+    /// Keep the acquisition radius constant on screen. Capture this at pen-down.
+    pub fn set_axis_zoom(&mut self, scale: f64) {
+        if let Some(Pending::Axes { zoom, .. }) = &mut self.pending
+            && scale.is_finite()
+            && scale > 0.
+        {
+            *zoom = scale;
+        }
+    }
+
+    pub fn aiming(&self) -> bool {
+        matches!(self.pending, Some(Pending::Axes { .. }))
+    }
+
+    /// A pen lift before the normal aim distance still draws a short line.
+    pub fn trace_end(&mut self, at: Pt) -> Vec<Pt> {
+        if let Some(Pending::Axes { zoom, .. }) = &mut self.pending {
+            *zoom = f64::INFINITY;
+        }
+        self.trace(at)
     }
 
     fn from_path(mut path: Outline, start: Pt, strength: f64, pending: Option<Pending>) -> Option<Self> {
@@ -423,11 +446,14 @@ impl Track {
     }
 
     /// Include intermediate corners for a sparse input stream, omitting the prior
-    /// point. The final point matches project() on the same input and state.
+    /// point. While aiming this returns no samples. Once locked, the final
+    /// point matches project() on the same input and state.
     pub fn trace(&mut self, p: Pt) -> Vec<Pt> {
         let mut result = Vec::new();
         let end = self.advance(p, Some(&mut result));
-        result.push(end);
+        if !self.aiming() {
+            result.push(end);
+        }
         result
     }
 
@@ -502,13 +528,9 @@ impl Track {
                     }
                     (self.raw, projection.clip(&spoke.guide(local), self.raw))
                 }
-                Pending::Axes { origin, directions } => {
-                    if len(sub(p, *origin)) < 1. {
-                        return mix(p, *origin, self.strength);
-                    }
-                    let travel = unit(sub(p, *origin));
-                    let direction = directions.iter().max_by(|&&a, &&b| dot(travel, a).abs().total_cmp(&dot(travel, b).abs()));
-                    (*origin, direction.map(|&d| axis_line(*origin, d)))
+                Pending::Axes { origin, directions, zoom } => {
+                    let Some(d) = aimed_direction(sub(p, *origin), directions, *zoom) else { return *origin };
+                    (*origin, Some(axis_line(*origin, d)))
                 }
             };
             let Some(mut path) = path else { return self.raw };
@@ -573,6 +595,33 @@ impl Track {
             out.truncate(MAX_TRACE - 1);
         }
     }
+}
+
+// Rank by perpendicular error in screen points. Wait longer if both lines
+// fit equally well, but always resolve by the outer radius. Short strokes
+// resolve on release. No sample is painted down a provisional direction.
+fn aimed_direction(travel: Pt, directions: &[Pt], zoom: f64) -> Option<Pt> {
+    let distance = len(travel);
+    if distance <= EPS || distance * zoom < 8. {
+        return None;
+    }
+    let mut best = f64::INFINITY;
+    let mut second = best;
+    let mut selected = None;
+    for &d in directions {
+        let error = cross(travel, d).abs();
+        if error < best {
+            second = best;
+            best = error;
+            selected = Some(d);
+        } else {
+            second = second.min(error);
+        }
+    }
+    if distance * zoom < 18. && (second - best) * zoom < 2. {
+        return None;
+    }
+    selected
 }
 
 fn axis_line(origin: Pt, direction: Pt) -> Outline {

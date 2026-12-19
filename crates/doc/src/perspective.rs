@@ -10,6 +10,28 @@ use serde::{Deserialize, Serialize};
 pub const MAX_SETUPS: usize = 16;
 pub const MAX_PLANES: usize = 64;
 
+/// Coordinates of the working plane. Its local Z is the surface normal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum AxisChoice {
+    #[default]
+    Auto,
+    X,
+    Y,
+    Z,
+}
+
+impl AxisChoice {
+    pub fn index(self) -> Option<usize> {
+        match self {
+            Self::Auto => None,
+            Self::X => Some(0),
+            Self::Y => Some(1),
+            Self::Z => Some(2),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PerspectiveSetup {
@@ -80,12 +102,24 @@ pub struct PerspectiveState {
     /// Explicit stroke target: true selects the active perspective's axes;
     /// false leaves strokes to eligible drawing rulers.
     pub draw_axes: bool,
+    pub axis: AxisChoice,
+    pub all_grids: bool,
     pub strength: f64,
 }
 
 impl Default for PerspectiveState {
     fn default() -> Self {
-        Self { setups: vec![], planes: vec![], active_setup: None, active_plane: None, auto_attach: true, draw_axes: false, strength: 1. }
+        Self {
+            setups: vec![],
+            planes: vec![],
+            active_setup: None,
+            active_plane: None,
+            auto_attach: true,
+            draw_axes: false,
+            axis: AxisChoice::Auto,
+            all_grids: false,
+            strength: 1.,
+        }
     }
 }
 

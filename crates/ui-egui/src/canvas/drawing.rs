@@ -26,6 +26,7 @@ pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<u64> {
 #[derive(Clone, Debug)]
 pub(super) struct Active {
     pub(super) track: Track,
+    origin: [f64; 2],
     preview: bool,
     color: Option<egui::Color32>,
 }
@@ -45,13 +46,14 @@ pub(super) fn track(app: &PhotocraftApp, tool: Tool, at: [f64; 2], shift: bool) 
         return None;
     }
     let layer = if photocraft_engine::channel_cmds::edits_channel(&app.session) { None } else { st.active_layer };
-    let (ruler, track) = drawing_cmds::stroke_for_layer(st, layer, at)?;
+    let (ruler, mut track) = drawing_cmds::stroke_for_layer(st, layer, at)?;
+    track.set_axis_zoom(f64::from(app.point_zoom()));
     let (preview, color) = if let Some(ruler) = ruler {
         (ruler.visible && ruler.opacity > 0., Some(color(ruler)))
     } else {
         (st.doc.perspectives.active_setup.and_then(|id| st.doc.perspectives.setup(id)).is_some_and(|s| s.visible), None)
     };
-    Some(Active { track, preview, color })
+    Some(Active { track, origin: at, preview, color })
 }
 
 /// Clip before building screen-space dashes. Infinite lines can be much longer
@@ -173,6 +175,12 @@ pub(super) fn preview(ui: &mut egui::Ui, app: &PhotocraftApp, view: &CanvasView,
     if !track.preview {
         return Some(tip);
     };
+    if track.color.is_none() {
+        if let Some(st) = app.session.active() {
+            super::perspective::preview_axes(ui, view, &st.doc.perspectives, track.origin, pointer, &track.track);
+        }
+        return Some(tip);
+    }
     let (path, length) = clipped(&track.track.guide(), view);
     if !path.is_empty() {
         let paths = [path];

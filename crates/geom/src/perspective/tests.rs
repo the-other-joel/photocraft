@@ -193,3 +193,21 @@ fn perspective_axis_choice_waits_for_movement_and_stays_locked() {
     assert!(cross(other, [400., 100.]).abs() < 1e-5, "later movement must not switch the chosen axis");
     close(track.project([-20., -5.]), [-20., -5.]);
 }
+
+#[test]
+fn initial_wobble_and_ambiguous_motion_do_not_commit_ink_at_any_zoom() {
+    let axes = [Vanishing::Direction([1., 0.]), Vanishing::Direction([0., 1.])];
+    for zoom in [0.125, 1., 12.] {
+        let mut track = Track::begin_axes([0.; 2], &axes, 1.).unwrap();
+        track.set_axis_zoom(zoom);
+        assert!(track.trace([0., 4. / zoom]).is_empty());
+        assert!(track.trace([8. / zoom, 8.1 / zoom]).is_empty());
+        close(track.trace([16. / zoom, 4. / zoom])[0], [16. / zoom, 0.]);
+        close(track.trace_end([19. / zoom, 40. / zoom])[0], [19. / zoom, 0.]);
+        let mut short = Track::begin_axes([0.; 2], &axes, 1.).unwrap();
+        short.set_axis_zoom(zoom);
+        close(short.trace_end([1. / zoom, -3. / zoom])[0], [0., -3. / zoom]);
+        let mut fixed = Track::begin_axes([0.; 2], &axes[..1], 1.).unwrap();
+        close(fixed.trace([1., 6.])[0], [1., 0.]);
+    }
+}

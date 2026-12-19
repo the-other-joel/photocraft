@@ -100,14 +100,25 @@ the artwork.
 
 ### Adjust the view on the canvas
 
-Choose **Adjust on canvas** in Perspective properties.
+Choose **Edit view** on the contextual task bar or **Adjust on canvas** in
+Perspective properties. The camera handles appear only while editing, so
+painting near a vanishing point leaves the camera alone. The letters here
+refer to the shared **world** directions, even on a rotated working plane.
 
 | Handle | Drag action |
 | --- | --- |
 | Centre | Move the view. Dragging away from the handles also moves it. |
-| Round handle, initially to the right | Tilt the horizon. |
+| Horizon line | Slide it up or down to tilt the view. |
+| Round handle, initially to the right | Rotate the horizon. |
+| X or Z | Drag along the horizon to turn the view. The two directions stay perpendicular in the scene. |
+| Y | Drag across the horizon to adjust vertical convergence. |
 | Upper square | Turn and tilt the view. |
 | Lower square | Change focal length and field of view. |
+
+A letter in a circle marks a vanishing point. A diamond gives you a handle
+for a direction whose vanishing point is off screen, overlaps another handle,
+or is at infinity. Drag the diamond to change the angle. The guide lines show
+where the direction converges.
 
 The linked outlines and working-plane grid preview the draft together. Arrow
 keys nudge the centre; Shift with an arrow makes a larger nudge. Press Enter
@@ -121,6 +132,10 @@ Front starts in the world's X/Y plane, Ground in X/Z, and Side in Y/Z.
 Ground and Side start away from the camera so their surfaces are usable in
 the one-point view. These names describe starting orientations; you can rename
 and rotate any plane.
+
+Turn on **Show all plane grids** to compare the surfaces of the current
+setup. The active surface has the densest grid. Showing extra grids leaves
+both your drawing direction and the surface for new shapes unchanged.
 
 Use the arrow on **Add plane** to start from Front, Ground or Side. Under
 **Plane position and rotation**, edit Position X/Y/Z and Rotation X/Y/Z for
@@ -158,13 +173,23 @@ in the plane before projection.
 Drawing page's Stroke section with Advanced off. Painting symmetry can repeat
 the resulting constrained stroke, as it does for ordinary drawing rulers.
 
-Turn on **Draw perspective axes** to draw straight lines along either direction
-of the active plane or its normal. The initial movement chooses the direction;
-it stays fixed until pen-up. **Strength (%)** is available while this mode is
-on. The Drawing page shows that axes are selected and offers **Draw along
-rulers** to return to outlines. This prevents two different constraint systems
-from competing for the same stroke. Hold Shift at pen-down to use the drawing
-tool's usual ruler bypass.
+With a brush selected, choose **Draw axes** on the contextual task bar or
+**Draw perspective axes** in the panel. With **Show guides** on, hover to
+see the projected lines through the brush before drawing. The lines stay
+anchored to the start of the stroke while you aim.
+
+- **Auto** lets your pen settle before locking. A dashed line shows the
+  leading direction. When two guides nearly overlap, Auto gives you more
+  room to steer. A short stroke resolves when you lift the pen.
+- **X** and **Y** follow the working plane. **Z** follows its normal. Pick
+  one to constrain successive strokes immediately, even when you start at
+  an angle. Choose **Auto** to resume choosing with the pen. Switching
+  directions leaves the working plane and linked shapes in place.
+
+The chosen guide stays solid until pen-up. **Strength (%)** controls how
+closely the brush follows it. Choose **Outlines** on the bar or **Draw along
+rulers** on the Drawing page to follow shapes again. Hold Shift at pen-down
+to bypass the ruler for one stroke.
 
 ## Layers, files and limits
 
@@ -210,7 +235,7 @@ Use the same commands as the panel. IDs come from command responses and
 | `perspective.list` | Inspect setups, planes, active choices and drawing settings. |
 | `perspective.set` | Omit `id` to add a setup and three planes. Pass an existing `id` to edit its `value` or choose `preset`. Presets are `onePoint`, `twoPoint`, and `threePoint`. Returns the setup `id` and active `plane`. |
 | `perspective.plane.set` | Omit `id` to add a plane to `setup`; choose `kind` as `front`, `ground` or `side`. Pass an existing `id` to patch its name or `pose`. |
-| `perspective.settings` | Patch `value` with `activeSetup`, `activePlane`, `autoAttach`, `drawAxes` and `strength` (0–1). |
+| `perspective.settings` | Patch `value` with `activeSetup`, `activePlane`, `autoAttach`, `drawAxes`, `axis` (`auto`, `x`, `y`, `z`), `allGrids` and `strength` (0–1). |
 | `perspective.attach` | Assign the drawing ruler named by `name` to `plane`, or omit `plane` to use the active plane. |
 | `perspective.detach` | Remove the perspective assignment from the ruler named by `name`. |
 | `perspective.plane.remove` / `perspective.remove` | Remove the plane or setup identified by `id`, after detaching its rulers. |

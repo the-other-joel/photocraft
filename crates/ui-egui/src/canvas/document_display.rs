@@ -758,6 +758,9 @@ fn canvas_controls(
             drawn |= crate::shape_task_bar::show(app, ui, bar_area);
             drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
             drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
+            if !drawn && crate::frame_tool::task_bar::wanted(app).is_none() {
+                drawn = super::perspective::task_bar(app, ui, bar_area);
+            }
         }
         drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
         // The image bar is the fallback: a pass where another bar drew (one that ended in it, say) shows none.

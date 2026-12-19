@@ -382,9 +382,9 @@ fn constrained(
     let mut out = Vec::with_capacity(points.len());
     let [x, y] = track.project([first.x, first.y]);
     out.push(StrokePoint { x, y, ..first });
-    for pair in points.windows(2) {
+    for (index, pair) in points.windows(2).enumerate() {
         let q = pair[1];
-        let samples = track.trace([q.x, q.y]);
+        let samples = if index + 2 == points.len() { track.trace_end([q.x, q.y]) } else { track.trace([q.x, q.y]) };
         if out.len().saturating_add(samples.len()) > 1_000_000 {
             return Err(bad(cmd, "Drawing ruler stroke is too long"));
         }

@@ -21,6 +21,11 @@ use std::sync::Arc;
 
 const EDIT_KEYS: &[Chord] = &[Chord::plain(Key::Enter), Chord::plain(Key::Escape)];
 
+mod bar;
+mod guides;
+mod handles;
+pub(crate) use bar::{axis_picker, bar_eligible, task_bar};
+pub(super) use guides::preview_axes;
 #[cfg(test)]
 mod tests;
 
@@ -38,6 +43,8 @@ enum Handle {
     Roll,
     Direction,
     Focal,
+    Horizon,
+    Convergence(usize, bool),
 }
 
 struct Drag {
@@ -53,19 +60,6 @@ fn mapped(a: Affine, point: Point) -> Point {
 
 fn point([x, y]: [f64; 2]) -> Point {
     Point::new(x, y)
-}
-
-fn handles(setup: &PerspectiveSetup, view: &CanvasView) -> [(Handle, Point, &'static str); 4] {
-    let center = mapped(setup.canvas, point(setup.camera.center));
-    let roll = setup.camera.roll.to_radians();
-    let v = mapped(setup.canvas, point([setup.camera.center[0] + roll.cos(), setup.camera.center[1] + roll.sin()])) - center;
-    let v = v.normalize() * view.doc_len(85.);
-    [
-        (Handle::Center, center, tl!("Perspective center")),
-        (Handle::Roll, center + v, tl!("Horizon rotation")),
-        (Handle::Direction, center + Vec2::new(0., -view.doc_len(70.)), tl!("View direction")),
-        (Handle::Focal, center + Vec2::new(0., view.doc_len(70.)), tl!("Perspective focal length")),
-    ]
 }
 
 pub(crate) fn begin_edit(app: &mut PhotocraftApp) -> Result<(), String> {
@@ -124,44 +118,22 @@ pub(super) fn preview_state(app: &PhotocraftApp) -> Option<PerspectiveState> {
 fn grid(state: &PerspectiveState, view: &CanvasView) -> Vec<craft::behavior::kurbo::BezPath> {
     let Some(plane) = state.active_plane.and_then(|id| state.plane(id)) else { return vec![] };
     let Some(setup) = state.setup(plane.setup).filter(|s| s.visible) else { return vec![] };
-    let Ok(projection) = Projection::new(&setup.camera, &plane.pose, [0., 0.], [0., 0.], 1., setup.canvas) else { return vec![] };
-    let extent = setup.camera.distance.min(1e5);
-    let near = [view.visible().center().x, view.visible().center().y];
     let mut paths = vec![];
-    for i in -8..=8 {
-        let p = f64::from(i) * extent / 8.;
-        for points in [vec![[-extent, p], [extent, p]], vec![[p, -extent], [p, extent]]] {
-            if let Some(outline) = projection.clip(&Outline { points, closed: false }, near) {
-                let (path, length) = clipped(&outline, view);
-                if length > 0. {
-                    paths.push(path)
+    for surface in state.planes.iter().filter(|s| s.setup == setup.id && (state.all_grids || s.id == plane.id)) {
+        let steps = if surface.id == plane.id { 8 } else { 3 };
+        let Ok(projection) = Projection::new(&setup.camera, &surface.pose, [0., 0.], [0., 0.], 1., setup.canvas) else { continue };
+        let extent = setup.camera.distance.min(1e5);
+        let near = [view.visible().center().x, view.visible().center().y];
+        for i in -steps..=steps {
+            let p = f64::from(i) * extent / f64::from(steps);
+            for points in [vec![[-extent, p], [extent, p]], vec![[p, -extent], [p, extent]]] {
+                if let Some(outline) = projection.clip(&Outline { points, closed: false }, near) {
+                    let (path, length) = clipped(&outline, view);
+                    if length > 0. {
+                        paths.push(path)
+                    }
                 }
             }
-        }
-    }
-    // Show the horizon even when both horizontal vanishing points are outside
-    // the viewport. A finite point and an infinite direction work the same way.
-    let a = setup.camera.vanishing([1., 0., 0.]);
-    let b = setup.camera.vanishing([0., 0., 1.]);
-    let line = match (a, b) {
-        (Some(Vanishing::Point(a)), Some(Vanishing::Point(b))) => Some((point(a), point(b) - point(a))),
-        (Some(Vanishing::Point(a)), Some(Vanishing::Direction(b))) | (Some(Vanishing::Direction(b)), Some(Vanishing::Point(a))) => {
-            Some((point(a), Vec2::new(b[0], b[1])))
-        }
-        _ => None,
-    };
-    if let Some((origin, direction)) = line.filter(|(_, v)| v.hypot() > 1e-8) {
-        let [a, b, c, d, ..] = setup.canvas.m;
-        let direction = direction.normalize();
-        let direction = Vec2::new(a * direction.x + c * direction.y, b * direction.x + d * direction.y);
-        if direction.hypot() > 1e-10 {
-            let direction = direction.normalize();
-            let origin = mapped(setup.canvas, origin);
-            let bounds = view.visible();
-            let center = origin + direction * (bounds.center() - origin).dot(direction);
-            let extent = bounds.width().hypot(bounds.height()) * 2.;
-            let points = [center - direction * extent, center + direction * extent].map(|p| [p.x, p.y]);
-            paths.push(clipped(&Outline { points: points.to_vec(), closed: false }, view).0);
         }
     }
     paths
@@ -173,15 +145,31 @@ pub(super) fn show(ui: &mut egui::Ui, app: &PhotocraftApp, view: &CanvasView) {
     let state = preview.as_ref().unwrap_or(&st.doc.perspectives);
     let paths = grid(state, view);
     if !paths.is_empty() {
-        SelectionOutline::faint(tl!("Perspective working plane and horizon"), &paths).show_at(ui, view.rect);
+        SelectionOutline::faint(tl!("Perspective working planes"), &paths).show_at(ui, view.rect);
     }
-    if let Some(edit) = app.canvas_tools.perspective_ruler.as_ref().filter(|e| e.valid(app)) {
+    let edit = app.canvas_tools.perspective_ruler.as_ref().filter(|e| e.valid(app));
+    if let Some(setup) = state.active_setup.and_then(|id| state.setup(id)).filter(|s| s.visible || edit.is_some()) {
+        let (at, dir) = handles::horizon_frame(setup);
+        if let Some((a, b)) = guides::segment(view, [at.x, at.y], Vanishing::Direction([dir.x, dir.y])) {
+            let paths = [Line::new(a, b).to_path(0.)];
+            let label = tl!("Perspective horizon");
+            let horizon = if edit.is_some() { SelectionOutline::solid(label, &paths) } else { SelectionOutline::dashed(label, &paths) };
+            horizon.show_at(ui, view.rect);
+        }
+    }
+    if let Some(edit) = edit {
         let side = view.doc_len(Env::of(ui).tokens.tokens().size.handle.md);
-        let handles = handles(&edit.draft, view);
+        let handles = handles::controls(&edit.draft, view);
         let center = handles[0].1;
         let mut paths = vec![];
         for (handle, p, _) in handles {
-            paths.push(Line::new(center, p).to_path(0.));
+            if let Handle::Convergence(i, proxy) = handle {
+                handles::show_axis(ui, view, &edit.draft, i, proxy, p);
+                continue;
+            }
+            if !matches!(handle, Handle::Horizon | Handle::Center) {
+                paths.push(Line::new(center, p).to_path(0.));
+            }
             paths.push(match handle {
                 Handle::Center | Handle::Roll => Circle::new(p, side * 0.65).to_path(0.01),
                 _ => Rect::from_center_size(p, Size::new(side, side)).to_path(0.),
@@ -222,6 +210,7 @@ impl Edit {
         let mut next = drag.setup.clone();
         let camera = &mut next.camera;
         match drag.handle {
+            Handle::Horizon | Handle::Convergence(..) => handles::slide(camera, drag.handle, delta),
             Handle::Center => {
                 camera.center[0] += delta.x;
                 camera.center[1] += delta.y;
@@ -252,13 +241,7 @@ impl CanvasTool for Edit {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let at = space.view.to_doc(pointer.pos);
-        let candidates = handles(&self.draft, &space.view);
-        let reach = space.view.doc_len(cx.slop.max(12.));
-        let handle = candidates
-            .iter()
-            .min_by(|a, b| at.distance(a.1).total_cmp(&at.distance(b.1)))
-            .filter(|h| at.distance(h.1) <= reach)
-            .map_or(Handle::Center, |h| h.0);
+        let handle = handles::hit(&self.draft, &space.view, at, cx.slop).map_or(Handle::Center, |h| h.0);
         self.drag = Some(Drag { handle, start: at, setup: self.draft.clone() });
         ToolAction::Claimed
     }
@@ -299,14 +282,29 @@ impl CanvasTool for Edit {
         true
     }
     fn paint(&self, _draw: &Draw<'_>, _cx: &ToolContext<'_>) {}
-    fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
+    fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if let Some(space) = cx.space()
+            && let Some((_, _, label)) = handles::hit(&self.draft, &space.view, space.view.to_doc(pointer.pos), cx.slop)
+        {
+            cx.tip(label);
+        }
+    }
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        if self.drag.is_some() {
+            return Cursor::System(CursorIcon::Grabbing);
+        }
+        if let (Some(space), Some(pointer)) = (cx.space(), cx.pointer)
+            && handles::hit(&self.draft, &space.view, space.view.to_doc(pointer.pos), cx.slop).is_some()
+        {
+            return Cursor::System(CursorIcon::Grab);
+        }
         Cursor::System(CursorIcon::Move)
     }
     fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
         let mut access = ToolAccess::new(tl!("Adjust perspective").to_owned())
-            .description(tl!("Arrow keys move the perspective center. Enter applies the change. Escape cancels it. All camera parameters are also available in the Rulers panel.").to_owned())
+            .description(tl!("Drag the horizon or X, Y and Z controls to change convergence. Arrow keys move the perspective center. Enter applies the change. Escape cancels it. All camera parameters are also available in the Rulers panel.").to_owned())
             .value(self.draft.name.clone());
-        for (_, at, label) in handles(&self.draft, &cx.space()?.view) {
+        for (_, at, label) in handles::controls(&self.draft, &cx.space()?.view) {
             access = access.anchor(ToolAnchor::new(label.to_owned(), at));
         }
         Some(access)

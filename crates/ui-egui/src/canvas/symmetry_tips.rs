@@ -251,7 +251,16 @@ fn outline(app: &PhotocraftApp, view: &CanvasView, cursor: &PaintedCursor, at: P
 
 /// Called after the tool host, while its tip cell and resolved cursor still describe this pass.
 pub(super) fn show(ui: &mut egui::Ui, app: &PhotocraftApp, view: &CanvasView, cursor: Option<&Cursor>) {
-    let (Some(Cursor::Painted(cursor)), Some(pointer)) = (cursor, app.hover_doc) else { return };
+    let Some(pointer) = app.hover_doc else { return };
+    // System and hidden brush cursors still need the perspective fan.
+    let brush = match cursor {
+        Some(Cursor::Painted(PaintedCursor::Hidden)) if app.tip_cell.is_none() => None,
+        Some(Cursor::Painted(cursor)) => Some(cursor),
+        _ => None,
+    };
+    if brush.is_none() && !app.session.active().is_some_and(|st| st.doc.perspectives.draw_axes) {
+        return;
+    }
     let mods = craft::ui::runtime::pointer::mods(ui.ctx());
     let tool = crate::eraser_ui::drag_tool(app, app.ui.tool, mods.alt);
     if !crate::symmetry_ui::supports_symmetry(tool)
@@ -261,11 +270,11 @@ pub(super) fn show(ui: &mut egui::Ui, app: &PhotocraftApp, view: &CanvasView, cu
         || super::drawing::editing(app)
         || super::perspective::editing(app)
         || app.brush_resize.active()
-        || (matches!(cursor, PaintedCursor::Hidden) && app.tip_cell.is_none())
     {
         return;
     }
     let projected = super::drawing::preview(ui, app, view, pointer, mods.shift);
+    let Some(cursor) = brush else { return };
     let paths: Vec<_> = positions(app, pointer, mods.shift, projected)
         .into_iter()
         .filter_map(|tip| {

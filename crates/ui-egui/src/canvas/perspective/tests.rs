@@ -103,3 +103,115 @@ fn perspective_axis_stroke_locks_direction_even_without_shape_guides() {
     let b = app.session.active().unwrap().doc.layers[0].surface().unwrap();
     assert!((0..120).all(|y| (0..200).all(|x| a.rgba(x, y) == b.rgba(x, y))), "the committed stroke must match its live preview");
 }
+
+#[test]
+fn a_wobbly_start_can_recover_and_a_fixed_axis_ignores_the_first_move() {
+    let mut app = setup();
+    app.run("perspective.set", json!({"id":1,"preset":"onePoint"})).unwrap();
+    app.run("perspective.settings", json!({"value":{"drawAxes":true}})).unwrap();
+    let wobble = 3. / f64::from(app.point_zoom());
+    testing::press(&mut app, [45., 88.], M);
+    testing::move_to(&mut app, [45., 88. + wobble], M);
+    assert!(stroking(&app).unwrap().drawing.as_ref().unwrap().track.aiming());
+    testing::move_to(&mut app, [80., 88.], M);
+    testing::move_to(&mut app, [95., 63.], M);
+    let stroke = stroking(&app).unwrap();
+    assert!(stroke.points.last().unwrap()[0] > 90.);
+    assert!(stroke.points.iter().all(|p| (p[1] - 88.).abs() < 0.1));
+    testing::release(&mut app, [95., 63.], M);
+    app.run("perspective.settings", json!({"value":{"axis":"y"}})).unwrap();
+    testing::press(&mut app, [45., 88.], M);
+    testing::move_to(&mut app, [80., 88.], M);
+    testing::move_to(&mut app, [110., 69.], M);
+    let stroke = stroking(&app).unwrap();
+    assert!(stroke.points.last().unwrap()[1] < 75.);
+    assert!(stroke.points.iter().all(|p| (p[0] - 45.).abs() < 0.1));
+    testing::release(&mut app, [110., 69.], M);
+}
+
+#[test]
+fn all_grids_and_camera_controls_leave_working_plane_and_paint_untouched() {
+    use super::{Handle, handles};
+    let mut app = setup();
+    let view = testing::view(&app).unwrap();
+    let original = app.session.active().unwrap().doc.perspectives.clone();
+    app.run("perspective.settings", json!({"value":{"allGrids":true}})).unwrap();
+    let state = app.session.active().unwrap().doc.perspectives.clone();
+    assert_eq!(state.active_plane, original.active_plane);
+    assert!(super::grid(&state, &view).len() > super::grid(&original, &view).len());
+    let setup = &state.setups[0];
+    let controls = handles::controls(setup, &view);
+    assert_eq!(controls.iter().filter(|h| matches!(h.0, Handle::Convergence(..))).count(), 3);
+    for (handle, p, _) in controls {
+        let delta = match handle {
+            Handle::Horizon => [0., 10.],
+            Handle::Convergence(0, _) => [12., 0.],
+            _ => continue,
+        };
+        begin_edit(&mut app).unwrap();
+        testing::press(&mut app, [p.x, p.y], M);
+        testing::release(&mut app, [p.x + delta[0], p.y + delta[1]], M);
+        let changed = preview_state(&app).unwrap().setups[0].camera;
+        assert_eq!(changed.center, setup.camera.center);
+        if matches!(handle, Handle::Horizon) {
+            assert_ne!(changed.pitch, setup.camera.pitch)
+        } else {
+            assert_ne!(changed.yaw, setup.camera.yaw)
+        }
+        testing::key(&mut app, Key::Escape, M);
+        assert_eq!(app.session.active().unwrap().doc.perspectives, state);
+    }
+    assert!(!app.session.journal.iter().any(|(id, _)| id == "paint.stroke"));
+}
+
+#[test]
+fn canvas_bar_shows_hover_guides_and_switches_axis_without_changing_planes() {
+    use crate::guide_cursor_tests::{harness, hover, screen};
+    use egui::{Pos2, Shape, Vec2};
+
+    // Inspect actual, long strokes passing through the brush. A static grid
+    // elsewhere in the same direction is insufficient.
+    fn passes(shape: &Shape, at: Pos2, direction: Vec2) -> bool {
+        let aligned = |a: Pos2, b: Pos2| {
+            let d = (b - a).normalized();
+            (a - at).dot(b - at) < 0. && a.distance(b) > 150. && d.dot(direction).abs() > 0.9999 && (a - at).dot(d.rot90()).abs() < 1.5
+        };
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().any(|s| passes(s, at, direction)),
+            Shape::PaintChunk(chunk) => chunk.iter().any(|s| passes(&s.shape, at, direction)),
+            Shape::Path(path) if path.points.len() == 2 => aligned(path.points[0], path.points[1]),
+            Shape::LineSegment { points, .. } => aligned(points[0], points[1]),
+            _ => false,
+        }
+    }
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use photocraft_doc::perspective::AxisChoice;
+    let mut h = harness(Tool::Brush);
+    h.state_mut().ui.panels.context_task_bar = true;
+    h.state_mut().run("perspective.set", json!({"preset":"threePoint"})).unwrap();
+    h.run_steps(5);
+    let before = h.state().session.active().unwrap().doc.perspectives.active_plane;
+    h.get_by_role_and_label(Role::Button, "Draw axes").click();
+    h.run_steps(5);
+    hover(&mut h, 125., 185., M);
+    let view = testing::view(h.state()).unwrap();
+    let axes = photocraft_engine::drawing_cmds::perspective_axes(&h.state().session.active().unwrap().doc.perspectives).unwrap();
+    let at = screen(&h, 125., 185.);
+    for axis in axes {
+        let [x, y] = axis.direction([125., 185.]).unwrap();
+        let d = view.map_vec(super::Vec2::new(x, y)).normalized();
+        assert!(h.output().shapes.iter().any(|s| passes(&s.shape, at, d)), "missing preview for {axis:?}");
+    }
+    h.get_by_role_and_label(Role::RadioButton, "Z").click();
+    h.run_steps(4);
+    let state = &h.state().session.active().unwrap().doc.perspectives;
+    assert_eq!(state.axis, AxisChoice::Z);
+    assert_eq!(state.active_plane, before);
+    h.get_by_role_and_label(Role::Button, "Edit view").click();
+    h.run_steps(4);
+    assert!(editing(h.state()));
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(4);
+    assert!(!editing(h.state()));
+}

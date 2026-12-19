@@ -190,7 +190,7 @@ fn plane_set(session: &mut Session, params: &Value) -> Result<Value> {
 fn settings(session: &mut Session, params: &Value) -> Result<Value> {
     let value = params["value"].as_object().ok_or_else(|| err("Provide perspective settings as an object"))?;
     for key in value.keys() {
-        if !matches!(key.as_str(), "activeSetup" | "activePlane" | "autoAttach" | "drawAxes" | "strength") {
+        if !matches!(key.as_str(), "activeSetup" | "activePlane" | "autoAttach" | "drawAxes" | "axis" | "allGrids" | "strength") {
             return Err(err(format!("Unknown perspective setting: {key}")));
         }
     }
@@ -293,7 +293,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "List Perspective Setups",
             menu: &[],
             shortcut: None,
-            params: "{} → {setups,planes,activeSetup,activePlane,autoAttach,drawAxes,strength}",
+            params: "{} → {setups,planes,activeSetup,activePlane,autoAttach,drawAxes,axis,allGrids,strength}",
             enabled: has_doc,
             run: list,
             journal: false,
@@ -341,7 +341,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Perspective Drawing",
             [],
             None,
-            r#"{"value":{"activeSetup":setupId|null,"activePlane":planeId|null,"autoAttach":bool,"drawAxes":bool,"strength":0..1}}"#,
+            r#"{"value":{"activeSetup":setupId|null,"activePlane":planeId|null,"autoAttach":bool,"drawAxes":bool,"axis":"auto|x|y|z","allGrids":bool,"strength":0..1}}"#,
             has_doc,
             settings
         ),

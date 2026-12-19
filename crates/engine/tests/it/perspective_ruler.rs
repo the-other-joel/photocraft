@@ -71,6 +71,7 @@ fn new_ground_and_side_rulers_can_start_when_the_canvas_center_is_on_the_horizon
 fn owned_ruler_movement_exports_and_native_save_use_the_projected_geometry() {
     let mut session = session();
     let (camera, plane) = setup(&mut session);
+    session.execute("perspective.settings", json!({"value":{"axis":"z","allGrids":true}})).unwrap();
     let owner = session.active().unwrap().active_layer.unwrap();
     for (name, attached) in [("Owned", Some(owner.0)), ("Independent", None)] {
         session.execute("ruler.set", json!({"value":{"name":name,"owner":attached,"geometry":{"shape":"gear","width":150.,"height":150.}}})).unwrap();
@@ -117,6 +118,7 @@ fn linked_surfaces_cannot_be_deleted_and_bad_view_changes_are_atomic() {
         ("perspective.plane.set", json!({"id":plane,"value":{"pose":{"origin":[0.,0.,-10000.]}}})),
         ("perspective.attach", json!({"name":"Gear","plane":999999})),
         ("perspective.settings", json!({"value":{"activeSetup":999999}})),
+        ("perspective.settings", json!({"value":{"axis":"bad","drawAxes":true}})),
     ] {
         assert!(session.execute(command, params).is_err(), "{command}");
         assert_eq!(session.active().unwrap().doc, before);
@@ -228,4 +230,19 @@ fn updating_a_linked_ruler_from_its_exported_path_does_not_project_it_twice() {
     assert!(after.points.iter().all(|&point| before.distance(point) < 1e-5));
     assert!(session.undo());
     assert_eq!(session.active().unwrap().doc.drawing_rulers[0], original);
+}
+
+#[test]
+fn short_automatic_and_fixed_axis_strokes_use_the_same_perspective_setup() {
+    let mut session = session();
+    session.execute("perspective.set", json!({"preset":"onePoint"})).unwrap();
+    session.execute("perspective.settings", json!({"value":{"drawAxes":true}})).unwrap();
+    session.execute("paint.stroke", json!({"points":[[53,90],[53,86],[59,91]],"size":3,"hardness":1.0})).unwrap();
+    session.execute("perspective.settings", json!({"value":{"axis":"y"}})).unwrap();
+    session.execute("paint.stroke", json!({"points":[[70,100],[100,105],[100,125]],"size":3,"hardness":1.0})).unwrap();
+    let st = session.active().unwrap();
+    let ink = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    assert!(ink.rgba(58, 90)[3] > 0.5, "a short stroke resolves at pen-up");
+    assert!(ink.rgba(53, 86)[3] < 0.01, "initial jitter must not leave a spur");
+    assert!(ink.rgba(70, 120)[3] > 0.5 && ink.rgba(95, 100)[3] < 0.01, "fixed Y ignores horizontal motion");
 }

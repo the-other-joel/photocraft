@@ -13,7 +13,7 @@ use photocraft_geom::{
 use serde_json::{Value, json};
 
 mod projection;
-pub use projection::{guides, guides_with, reflected, start, start_for_layer, start_with_ruler, stroke_for_layer};
+pub use projection::{guides, guides_with, perspective_axes, reflected, start, start_for_layer, start_with_ruler, stroke_for_layer};
 
 fn err(msg: impl Into<String>) -> EngineError {
     EngineError::Other(msg.into())

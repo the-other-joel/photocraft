@@ -103,7 +103,7 @@ fn plane_kinds() -> [Entry<PlaneKind>; 3] {
 fn settings_value(state: &PerspectiveState) -> Value {
     json!({
         "activeSetup":state.active_setup,"activePlane":state.active_plane,"autoAttach":state.auto_attach,
-        "drawAxes":state.draw_axes,"strength":state.strength
+        "drawAxes":state.draw_axes,"axis":state.axis,"allGrids":state.all_grids,"strength":state.strength
     })
 }
 
@@ -140,19 +140,25 @@ fn offer_edit(editor: &mut Editor, target: Target, before: Value, mut after: Val
 fn drawing(ui: &mut egui::Ui, state: &PerspectiveState, editor: &mut Editor, action: &mut Option<Action>) {
     let before = settings_value(state);
     let mut axes = state.draw_axes;
+    let mut axis = state.axis;
+    let mut all_grids = state.all_grids;
     let mut auto = state.auto_attach;
     let mut strength = state.strength * 100.;
     let mut edit = NumericEdit::default();
     Section::new(tl!("Drawing")).initially_open(true).show(ui, |ui, _| {
         Checkbox::new(Bind::bound(&mut axes)).label(tl!("Draw perspective axes")).enabled(state.active_plane.is_some()).show(ui);
         if axes {
-            Text::new(tl!("The start of each stroke chooses a direction on the working plane or its normal.")).show(ui);
+            axis = crate::canvas::perspective::axis_picker(ui, axis, true);
+            Text::new(tl!("X and Y follow the plane. Z follows its normal. Auto uses your stroke direction.")).show(ui);
             number(ui, tl!("Strength (%)"), &mut strength, 0., 100., &mut edit);
         }
+        Checkbox::new(Bind::bound(&mut all_grids)).label(tl!("Show all plane grids")).show(ui);
         Checkbox::new(Bind::bound(&mut auto)).label(tl!("Use perspective for new rulers")).show(ui);
     });
     let mut after = before.clone();
     after["drawAxes"] = json!(axes);
+    after["axis"] = json!(axis);
+    after["allGrids"] = json!(all_grids);
     after["autoAttach"] = json!(auto);
     if strength != state.strength * 100. {
         after["strength"] = json!(strength / 100.);
@@ -375,7 +381,7 @@ pub(super) fn creation_note(ui: &mut egui::Ui, doc: &Document) {
 pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, busy: bool, editing: bool) {
     if editing {
         Text::new(tl!(
-            "Move the center, use the round handle to tilt the horizon, or drag the upper and lower squares to turn the view and change its field of view."
+            "Drag X or Z sideways to turn, Y or the horizon up and down to tilt. Diamonds control distant or overlapping points. Drag the center to move the view, the round handle to roll, or the lower square to zoom."
         ))
         .show(ui);
         Row::new().show(ui, |ui, _| {

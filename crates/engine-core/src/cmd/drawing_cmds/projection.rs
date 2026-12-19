@@ -74,23 +74,28 @@ pub fn stroke_for_layer(st: &DocState, id: Option<LayerId>, point: [f64; 2]) -> 
     if !state.draw_axes {
         return start_for_layer(st, id, point).map(|(r, t)| (Some(r), t));
     }
+    let axes = perspective_axes(state)?;
+    let directions = state.axis.index().map_or(axes.as_slice(), |i| &axes[i..=i]);
+    Track::begin_axes(point, directions, state.strength).map(|t| (None, t))
+}
+
+/// Keep the preview and stroke acquisition in the same transformed coordinates.
+/// Retain the family order even for directions parallel to the image plane.
+pub fn perspective_axes(state: &PerspectiveState) -> Option<[Vanishing; 3]> {
     let plane = state.plane(state.active_plane?)?;
     let setup = state.setup(plane.setup)?;
-    let directions: Vec<_> = (0..3)
-        .filter_map(|i| {
-            let vanishing = setup.camera.vanishing(plane.pose.axis(i))?;
-            Some(match vanishing {
-                Vanishing::Point(p) => Vanishing::Point(map_point(setup.canvas, p)),
-                Vanishing::Direction(p) => {
-                    let origin = map_point(setup.canvas, [0., 0.]);
-                    let end = map_point(setup.canvas, p);
-                    Vanishing::Direction([end[0] - origin[0], end[1] - origin[1]])
-                }
-            })
+    let axis = |i| {
+        Some(match setup.camera.vanishing(plane.pose.axis(i))? {
+            Vanishing::Point(p) => Vanishing::Point(map_point(setup.canvas, p)),
+            Vanishing::Direction([x, y]) => {
+                let [a, b, c, d, ..] = setup.canvas.m;
+                Vanishing::Direction([a * x + c * y, b * x + d * y])
+            }
         })
-        .collect();
-    Track::begin_axes(point, &directions, state.strength).map(|t| (None, t))
+    };
+    Some([axis(0)?, axis(1)?, axis(2)?])
 }
+
 pub fn start_with_ruler(st: &DocState, point: [f64; 2]) -> Option<(&DrawingRuler, Track)> {
     start_for_layer(st, st.active_layer, point)
 }

@@ -208,7 +208,10 @@ fn push_point(app: &mut PhotocraftApp, stroke: &mut PaintStroke, at: [f64; 2]) {
 /// A lifted pen keeps the last contact pressure, just like an unguided stroke.
 fn trace_ruler(app: &mut PhotocraftApp, stroke: &mut PaintStroke, at: [f64; 2], release: bool, repeat: bool) -> bool {
     let Some(active) = &mut stroke.drawing else { return true };
-    let points = active.track.trace(at);
+    let points = if release { active.track.trace_end(at) } else { active.track.trace(at) };
+    if points.is_empty() {
+        return true;
+    }
     let count = points.len();
     let from = stroke.points.len().saturating_sub(1);
     let pressure = if release { stroke.points.last().map_or(1.0, |p| p[2]) } else { f64::from(app.stylus.pressure()) };
