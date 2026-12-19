@@ -155,6 +155,51 @@ fn picker<T: Choice>(ui: &mut egui::Ui, label: &'static str, current: T, entries
         .flatten()
 }
 
+/// Route Space to the focused button before the layer list or the temporary
+/// Hand tool can take the key. Nested controls share the list's egui focus id.
+pub(crate) fn ruler_key(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let Some(at) = raw
+        .events
+        .iter()
+        .position(|event| matches!(event, egui::Event::Key { key: egui::Key::Space, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none()))
+    else {
+        return;
+    };
+    if app.dialog_open() || ctx.text_edit_focused() || craft::ui::runtime::focus::keyboard_in_menu(ctx) {
+        return;
+    }
+    let Some(st) = app.session.active() else { return };
+    let node = craft::ui::runtime::access::focused_node(ctx);
+    let focused = |id| Some(id) == node || craft::ui::runtime::focus::is_focused(ctx, id);
+    type Buttons = (photocraft_doc::DocId, Vec<(egui::Id, LayerId)>);
+    if crate::panel_docking::is_front(app, "layers")
+        && let Some((doc, buttons)) = ctx.data(|d| d.get_temp::<Buttons>(egui::Id::new("layer-ruler-buttons")))
+        && st.doc.id == doc
+        && let Some((_, id)) = buttons.into_iter().find(|(button, _)| focused(*button))
+        && st.doc.layer(id).is_some()
+    {
+        raw.events.remove(at);
+        Indicators::clicked(app, id, false);
+        return;
+    }
+    type LiveButton = (photocraft_doc::DocId, LayerId, egui::Id);
+    if crate::panel_docking::is_front(app, "symmetryRulers")
+        && let Some((doc, id, button)) = ctx.data(|d| d.get_temp::<LiveButton>(egui::Id::new("live-symmetry-toggle")))
+        && focused(button)
+        && doc == st.doc.id
+        && Some(id) == st.active_layer
+        && let Some(layer) = st.doc.layer(id)
+        && photocraft_doc::live_symmetry::supported(layer)
+        && can_edit(app)
+        && panel_key(app).0 == 0
+    {
+        let params = json!({"layer":id.0,"enabled":layer.live_symmetry.is_none()});
+        raw.events.remove(at);
+        let result = apply(app, Action::Live(params));
+        report(app, result);
+    }
+}
+
 fn toggle(ui: &mut egui::Ui, label: &'static str, value: bool, key: &str, patch: &mut Value) {
     if let Some(on) = Checkbox::new(Bind::given(value)).label(label).show(ui).events.committed() {
         patch[key] = json!(on);

@@ -47,3 +47,20 @@ These descriptive names belong to PhotoCraft's Rulers panel.
 the corresponding history entry. **Transparent paint** names the checkerboard
 control that removes coverage using the current drawing tool. See
 [Painting with two colors and transparency](drawing-colors.md).
+
+## Outline Fill (paint.outlineFill)
+
+The tool that fills or strokes a freehand, Alt-click, rectangle or ellipse outline, instead of selecting it, is the **Outline Fill Tool**. It sits in the Paint Bucket's group (key G).
+
+Check of 2026-12-05 (standards/naming.md rule 4):
+
+- *Owners' lists and web search:* no software trademark found for "Outline Fill". The phrase appears elsewhere only as an ordinary description, for example of a digitizing method in embroidery software.
+- *Registers, 2026-12-08:* no mark named "Outline Fill" in any class. USPTO Trademark Search (`CM:"outline fill"`): no results. EUIPO TMview ("outline fill"): four figurative marks whose descriptions mention an outline and a fill; none is named Outline Fill. WIPO Global Brand Database (brand name "outline fill"): the closest matches are marks named "Outline" in unrelated classes.
+
+This is a naming record, not a legal determination.
+
+## Filter layers
+
+A filter that stands in the layer stack on its own, applied to the layers beneath it, is a **filter
+layer** (Layer › New Filter Layer, `docs/filter-layers.md`). The name describes the feature in
+plain words and uses no other product's name for it.

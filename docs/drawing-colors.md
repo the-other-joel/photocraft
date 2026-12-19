@@ -13,6 +13,14 @@ with **Shift** or **Alt** keep the Lasso's exact segments.
 
 - Change **Opacity** and **Anti-alias** in the options bar. Number keys set
   fill opacity while this option is enabled.
+- Choose **Fill**, **Stroke**, or **Fill & Stroke**. Set the stroke width and
+  position, then use **Feather** to soften the edges. **Fill & Stroke** uses
+  the second swatch for the border when drawing with the first, and vice versa.
+- Choose **Average** to sample the enclosed pixels. **All Layers** includes
+  visible layers in the sample. Enable **New Layer** to keep the result
+  separate. A single undo removes the result and the new layer together.
+- **Outline Fill** shares these settings and offers rectangular and elliptical
+  outlines. Each tool remembers its own opacity.
 - An existing selection clips the fill and stays in place. Without a
   selection, draw anywhere on the layer.
 - [Symmetry rulers](symmetry-rulers.md) reflect the shape. Overlapping
@@ -36,7 +44,7 @@ then press **C** to cut a highlight out of it. Press **C** again to continue
 with the shadow color.
 
 These shortcuts apply to Brush, Pencil, Mixer Brush, Color Replacement,
-Paint Bucket with a solid color, and Lasso with **Fill on release** enabled.
+Paint Bucket with a solid color, Outline Fill, and Lasso with **Fill on release** enabled.
 Elsewhere the default **C** shortcut selects the Crop group and **X**
 exchanges the foreground and background colors. Modified shortcuts such as
 **Ctrl+C** keep their usual actions.

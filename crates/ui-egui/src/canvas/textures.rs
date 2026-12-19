@@ -111,7 +111,7 @@ fn stroke_damage(st: &photocraft_engine::DocState, r: DRect) -> Option<DRect> {
     if r.is_empty() {
         return Some(r);
     }
-    let damage = r.inflate(effect_reach(&st.doc.layers));
+    let damage = r.inflate(stroke_reach(&st.doc));
     if photocraft_doc::live_symmetry::any(&st.doc) {
         return photocraft_compose::live_stroke_damage(&st.doc, st.active_layer?, damage);
     }
@@ -262,6 +262,12 @@ pub(crate) fn damage_since(
     None
 }
 
+/// How far beyond a brush stroke's dabs the composite of `doc` can change: the [`effect_reach`],
+/// and what the filter layers read past them.
+fn stroke_reach(doc: &Document) -> i32 {
+    effect_reach(&doc.layers).saturating_add(photocraft_compose::filter_layer::spread(doc))
+}
+
 /// Document `doc`'s canvas caches showed a preview that the edit just committed reproduces
 /// (`was_preview` tells its keys): count it as the document itself, so the commit's damage rect
 /// refreshes only that area instead of everything.
@@ -289,18 +295,21 @@ pub(crate) fn shown_as_document(app: &mut PhotocraftApp, doc: photocraft_doc::Do
 }
 
 /// How far beyond an edit's damage rect the composite can change: layer effects (shadows, glows,
-/// strokes, …) on the edited layer and on the groups around it reach that far.
+/// strokes, …) on the edited layer and on the groups around it reach that far, and so does a
+/// feathered layer mask: its blur carries a dab painted into the mask past the dab's rect (#11351).
 pub(crate) fn effect_reach(layers: &[photocraft_doc::Layer]) -> i32 {
     layers
         .iter()
         .filter(|l| l.visible)
         .map(|l| {
-            let own = if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::margin(l) } else { 0 };
+            // Effects are drawn from the masked layer, so they reach past the feather's halo.
+            let own = (if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::bounds_margin(l) } else { 0 })
+                .saturating_add(photocraft_compose::masks::pixel_feather_reach(l));
             let inner = match &l.content {
                 LayerContent::Group(g) => effect_reach(&g.children),
                 _ => 0,
             };
-            own + inner
+            own.saturating_add(inner)
         })
         .max()
         .unwrap_or(0)

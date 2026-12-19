@@ -1,10 +1,9 @@
 //! A single native icon at the end of a row that uses symmetry.
-use craft::behavior::{IconId, Input, Metrics, Proposal, Sense};
+use craft::behavior::IconId;
 use craft::ui::buttons::IconButton;
-use craft::ui::contract::{Common, Component, Cx, MeasureCx, NoValue, Outcome, PaintUi, Props, Role};
+use craft::ui::contract::Props as _;
 use craft::ui::primitives::IconSpec;
-use craft::ui::style::{ComponentStyle, GlyphRole, StyleColor, StyleCx};
-use egui::{Response, Vec2};
+use craft::ui::style::GlyphRole;
 use photocraft_doc::{Document, LayerId, NamedPath, RulerScope, live_symmetry};
 use std::collections::HashMap;
 
@@ -18,82 +17,6 @@ struct Indicator {
     label: String,
     tip: String,
     state: String,
-}
-
-impl Indicator {
-    // The layer owns selection. Selecting the button itself would add a second
-    // background and report a toggle to accessibility clients.
-    fn button(&self, selected: bool, style: &RulerSlotStyle) -> IconButton<'static> {
-        let mut icon = IconSpec::svg(IconId::new(self.icon));
-        if selected {
-            icon = icon.color(style.on_selected);
-        }
-        IconButton::new(icon).glyphs(GlyphRole::Tool)
-    }
-}
-
-/// LayersPanel requests a field on every row. An inert field leaves the whole
-/// row to the layer, including its hit area and place in the keyboard order.
-#[derive(Component, Props)]
-pub(in crate::panels) struct RulerSlot {
-    #[common]
-    common: Common,
-    indicator: Option<Indicator>,
-    row_selected: bool,
-    click: Option<bool>,
-}
-
-#[derive(Clone, Debug, PartialEq, ComponentStyle)]
-#[non_exhaustive]
-pub(in crate::panels) struct RulerSlotStyle {
-    #[style(metrics)]
-    metrics: Metrics,
-    on_selected: StyleColor,
-}
-
-pub(in crate::panels) struct RulerClick {
-    response: Response,
-    pub(in crate::panels) shift: Option<bool>,
-}
-
-impl Outcome for RulerClick {
-    type Value = NoValue;
-    fn response(&self) -> &Response {
-        &self.response
-    }
-}
-
-impl Component for RulerSlot {
-    const ROLE: Role = Role::None;
-    const INPUT: Input = Input::Display;
-    const PARTS: bool = false;
-    const STOPS: bool = false;
-    const OVERLAYS: bool = false;
-    type Style = RulerSlotStyle;
-    type Output = RulerClick;
-
-    fn style(cx: &StyleCx<'_>, _: RulerSlotStyleKey) -> RulerSlotStyle {
-        RulerSlotStyle { metrics: Metrics::new(), on_selected: cx.color(cx.tokens.color.text.on_selected) }
-    }
-    fn inert(&self) -> bool {
-        self.indicator.is_none()
-    }
-    fn sense(&self) -> Sense {
-        Sense::empty()
-    }
-    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        self.indicator.as_ref().map_or(Vec2::ZERO, |item| cx.child("indicator", &mut item.button(self.row_selected, cx.style), Proposal::Ideal))
-    }
-    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        if let Some(item) = self.indicator.take() {
-            let button = item.button(self.row_selected, cx.style).label(item.label).tooltip(item.tip).description(item.state);
-            let shown = ui.child("indicator", cx.rect, button);
-            self.click = shown.clicked().then_some(shown.mods.shift);
-        }
-    }
-    fn finish(self, cx: Cx<'_, Self>) -> RulerClick {
-        RulerClick { response: cx.response.clone(), shift: self.click }
-    }
 }
 
 pub(in crate::panels) struct Indicators<'a>(HashMap<LayerId, Vec<&'a NamedPath>>);
@@ -125,8 +48,18 @@ impl<'a> Indicators<'a> {
         None
     }
 
-    pub(in crate::panels) fn slot(&self, doc: &Document, id: LayerId, row_selected: bool) -> RulerSlot {
-        RulerSlot { common: Common::new(), indicator: self.indicator(doc, id), row_selected, click: None }.id_salt(("rulers-for-layer", id))
+    // An absent cell takes no space or keyboard stop. Use the button itself as
+    // the row field so the list routes focus and activation to the same control.
+    pub(in crate::panels) fn slot(&self, doc: &Document, id: LayerId) -> Option<IconButton<'static>> {
+        let item = self.indicator(doc, id)?;
+        Some(
+            IconButton::new(IconSpec::svg(IconId::new(item.icon)))
+                .glyphs(GlyphRole::Tool)
+                .id_salt(("rulers-for-layer", id))
+                .label(item.label)
+                .tooltip(item.tip)
+                .description(item.state),
+        )
     }
 
     fn indicator(&self, doc: &Document, id: LayerId) -> Option<Indicator> {

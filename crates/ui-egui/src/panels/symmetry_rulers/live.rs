@@ -30,7 +30,12 @@ pub(super) fn resolve(doc: &Document, id: LayerId) -> Option<Resolved<'_>> {
 
 pub(super) fn show(ui: &mut egui::Ui, doc: &Document, layer: &Layer, action: &mut Option<Action>) {
     let mut patch = json!({});
-    toggle(ui, tl!("Live symmetry"), layer.live_symmetry.is_some(), "enabled", &mut patch);
+    use craft::ui::contract::Outcome as _;
+    let control = super::Checkbox::new(super::Bind::given(layer.live_symmetry.is_some())).label(tl!("Live symmetry")).show(ui);
+    ui.data_mut(|d| d.insert_temp(egui::Id::new("live-symmetry-toggle"), (doc.id, layer.id, control.response().id)));
+    if let Some(enabled) = control.events.committed() {
+        patch["enabled"] = json!(enabled);
+    }
     if let Some(Resolved { settings: live, axis, placements, error }) = resolve(doc, layer.id) {
         let automatic = if let Some(path) = axis.filter(|_| live.ruler.is_none()) {
             crate::i18n::fmt(tl!("Automatic — {ruler}"), &[("ruler", &path.name)])

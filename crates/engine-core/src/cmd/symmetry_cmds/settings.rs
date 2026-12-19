@@ -243,7 +243,9 @@ pub(super) fn edit_geometry(doc: &mut Document, index: usize, p: &Value) -> Resu
     let named = &mut doc.paths[index];
     if changed_axes {
         named.path = preset_path(&new, [doc.size.width, doc.size.height]).ok_or_else(|| bad("The ruler misses the canvas"))?;
-        named.symmetry.as_mut().ok_or_else(|| bad("Missing ruler"))?.preset = Some(new.mode.id().to_owned());
+        let path_symmetry = named.symmetry.as_mut().ok_or_else(|| bad("Missing ruler"))?;
+        path_symmetry.preset = Some(new.mode.id().to_owned());
+        path_symmetry.stored_count = None;
     } else {
         named.path = named.path.transform(&super::ruler_pose(old, new, 1.0));
     }

@@ -41,7 +41,9 @@ pub(super) fn guides(app: &PhotocraftApp, st: &DocState) -> Vec<RulerGuide> {
         let preset = if let Some((ids, h)) = &transform {
             preview_ruler(&st.doc, path, Some(ids), h)
         } else {
-            if app.layer_mask_targeted() && st.doc.layer(owner).is_some_and(photocraft_engine::layer_multi_cmds::moves_mask_alone) {
+            use photocraft_engine::layer_multi_cmds::{MoveAim, moves_mask_alone};
+            let aim = if app.vector_mask_targeted() { MoveAim::VectorMask } else { MoveAim::from(app.layer_mask_targeted()) };
+            if st.doc.layer(owner).is_some_and(|l| moves_mask_alone(l, aim)) {
                 continue;
             }
             let Some((dx, dy)) = crate::move_ui::shown_layer_offset(app, st.doc.id, st.revision, owner) else { continue };

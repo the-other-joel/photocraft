@@ -7,6 +7,14 @@ For brush strokes, see [Painting with nested rulers](brush-parity.md#painting-wi
 or [Painting with several independent rulers](brush-parity.md#painting-with-several-rulers).
 For artwork that follows a ruler as you move it, use live symmetry.
 
+## Saving a drawing with several rulers
+
+Keep an editable **.pcraft** copy to preserve the active rulers, their layer
+assignments and their hierarchy. A PSD can store multiple symmetry paths,
+but its selected-path field identifies one active path. PhotoCraft writes
+the first active path in document order. When opening a PSD, PhotoCraft
+reads the saved radial or mandala count along with the path geometry.
+
 ## Choose a ruler
 
 In **Layers**, right-click the layer or folder that should own the ruler,

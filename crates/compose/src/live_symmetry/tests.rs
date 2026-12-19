@@ -11,7 +11,7 @@ fn axis(name: &str, x: f64) -> NamedPath {
         name: name.into(),
         path: Path::new(vec![Subpath::polyline(&[(x, 0.), (x, 8.)])]),
         psd_raw: None,
-        symmetry: Some(PathSymmetry { preset: Some("vertical".into()), active: true, ruler: None }),
+        symmetry: Some(PathSymmetry { stored_count: None, preset: Some("vertical".into()), active: true, ruler: None }),
     }
 }
 
@@ -95,6 +95,7 @@ fn moving_a_ruler_rebuilds_the_enclosing_folders_effect_shape() {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(Color::WHITE),
         overprint: false,
+        fill: Default::default(),
     }));
     doc.layers.push(group);
     let before = render(&doc, doc.bounds());

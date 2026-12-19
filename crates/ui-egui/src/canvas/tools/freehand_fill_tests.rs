@@ -60,6 +60,25 @@ fn release_closes_and_fills_inside_the_existing_selection_in_one_undo() {
 }
 
 #[test]
+fn lasso_fill_uses_outline_options_and_keeps_its_clipping_selection() {
+    let mut app = app();
+    let original = selection(&app);
+    let ink = app.session.active().unwrap().active_layer;
+    app.ui.tool_options.outline_fill_new_layer = true;
+    app.ui.tool_options.outline_fill_feather = 2.0;
+    app.ui.tool_options.fill_opacity = 50.0;
+    outline(&mut app);
+    testing::release(&mut app, [80.0, 160.0], Modifiers::NONE);
+    assert_ne!(app.session.active().unwrap().active_layer, ink, "{}", app.ui.status);
+    assert!((alpha(&app, 120) - 0.5).abs() < 0.01);
+    assert_eq!(alpha(&app, 200), 0.0);
+    assert_eq!(selection(&app), original);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().active_layer, ink);
+    assert_eq!(alpha(&app, 120), 0.0);
+}
+
+#[test]
 fn sparse_moves_in_one_frame_preview_and_fill_an_arc_with_a_straight_closure() {
     let mut app = app();
     testing::press(&mut app, [40., 140.], Modifiers::NONE);

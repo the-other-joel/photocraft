@@ -211,6 +211,9 @@ pub fn straight(path: &NamedPath) -> bool {
 /// A saved ruler encodes its center, rotation and count in the path geometry.
 /// Radial spokes start at the center. All other axes pass through it.
 pub fn preset_of_path(mode: SymmetryMode, path: &Path) -> Option<PresetSymmetry> {
+    from_geometry(mode, path, None)
+}
+fn from_geometry(mode: SymmetryMode, path: &Path, stored: Option<i32>) -> Option<PresetSymmetry> {
     let knots = &path.subpaths.first()?.knots;
     let (a, b) = (knots.first()?.anchor, knots.last()?.anchor);
     if a == b {
@@ -224,6 +227,13 @@ pub fn preset_of_path(mode: SymmetryMode, path: &Path) -> Option<PresetSymmetry>
     };
     let center = if mode == SymmetryMode::Radial { [a.x, a.y] } else { [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0] };
     let preset = PresetSymmetry::new(mode, center, (b.y - a.y).atan2(b.x - a.x).to_degrees() - initial)?;
+    // Imported PSD paths can encode a segment count independently of the geometry.
+    if let (Some(n), Some(range)) = (stored, mode.axes_range()) {
+        let (min, max) = (i32::from(*range.start()), i32::from(*range.end()));
+        if mode == SymmetryMode::Radial || (min..=max).contains(&n) {
+            return preset.with_axes(n.clamp(min, max) as u8);
+        }
+    }
     match preset.has_axes() {
         true => preset.with_ruler_axes(u8::try_from(path.subpaths.len()).ok()?),
         false => Some(preset),
@@ -232,7 +242,7 @@ pub fn preset_of_path(mode: SymmetryMode, path: &Path) -> Option<PresetSymmetry>
 
 pub fn preset(path: &NamedPath) -> Option<PresetSymmetry> {
     let mode = SymmetryMode::from_id(path.symmetry.as_ref()?.preset.as_deref()?)?;
-    preset_of_path(mode, &path.path)
+    from_geometry(mode, &path.path, path.symmetry.as_ref()?.stored_count)
 }
 
 pub fn is_ruler(path: &NamedPath) -> bool {

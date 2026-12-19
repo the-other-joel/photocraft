@@ -262,7 +262,7 @@ pub(super) fn show(ui: &mut egui::Ui, app: &PhotocraftApp, view: &CanvasView, cu
         return;
     }
     let mods = craft::ui::runtime::pointer::mods(ui.ctx());
-    let tool = crate::eraser_ui::drag_tool(app, app.ui.tool, mods.alt);
+    let Some(tool) = crate::eraser_ui::planned_drag_tool(app, app.ui.tool, mods.alt, false) else { return };
     if !crate::symmetry_ui::supports_symmetry(tool)
         || (stroking(app).is_none() && (mods.cmd || super::cursor_policy::alt_samples(tool, mods)))
         || app.ui.transform.is_some()

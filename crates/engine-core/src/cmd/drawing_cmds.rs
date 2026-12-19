@@ -315,7 +315,7 @@ fn export(s: &mut Session, p: &Value, mirror: bool) -> Result<Value> {
             d.paths.push(NamedPath {
                 name: target.clone(),
                 path,
-                symmetry: mirror.then_some(PathSymmetry { preset: None, active: true, ruler: None }),
+                symmetry: mirror.then_some(PathSymmetry { stored_count: None, preset: None, active: true, ruler: None }),
                 psd_raw: None,
             });
         }

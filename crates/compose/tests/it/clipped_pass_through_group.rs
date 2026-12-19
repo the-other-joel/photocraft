@@ -73,7 +73,7 @@ fn a_clipped_live_group_reflects_its_adjusted_source_before_clipping() {
         name: "middle".into(),
         path: Path::new(vec![Subpath::polyline(&[(2., 0.), (2., 2.)])]),
         psd_raw: None,
-        symmetry: Some(PathSymmetry { preset: Some("vertical".into()), active: true, ruler: None }),
+        symmetry: Some(PathSymmetry { stored_count: None, preset: Some("vertical".into()), active: true, ruler: None }),
     });
     let out = render(&doc, doc.bounds());
     assert!(close(out.px[0], [0.0, 0.0, 0.0, 1.0]), "the reflected stripe is inverted");
